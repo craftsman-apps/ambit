@@ -336,7 +336,7 @@ def restarts_case(tmp, name, *, method="delete-pod", target="gateway", stop_id=N
                   console_sent=None, console_answered=None, console_stored=None, console_suppressed=0,
                   console_before=None, console_after=None, allow_duplicates="1", away_seconds="",
                   current=True, llm_statuses=None, mcp_statuses=None, llm_completed=None, mcp_completed=None,
-                  empty_numbers_confirmed=False, omit_times=False):
+                  empty_numbers_confirmed=False, omit_times=False, container_ready=""):
     """Build the raw inputs of a two-window run (one quiet run and one stop) in tmp/name. Current-format reports
     carry format_version 2 and complete measurements by default (both paths, dispatch times and results, matched
     hashes, audit-gap result); pass None for individual measurements to test that a missing one fails. gaps=[] /
@@ -439,7 +439,7 @@ def restarts_case(tmp, name, *, method="delete-pod", target="gateway", stop_id=N
         f.write("\t".join(["quiet", "quiet", "none", "", "quietrun", "", "", "",
                            "2026-12-23 09:59:00.000000", "2026-12-23 09:59:10.000000", "", "", "", "", "", "", ""]) + "\n")
         f.write("\t".join([sid, "stop", method, target, "stoprun", "2026-12-23T10:00:15Z", "3.0", "pod", ws, we,
-                           "", container_ended, away_seconds, c_sent, c_ans, c_before, c_after]) + "\n")
+                           "", container_ended, away_seconds, c_sent, c_ans, c_before, c_after, container_ready]) + "\n")
     meta = load(f"{FIX}/meta-restarts.json")
     meta["settings"] = {"recorded": True}
     if current:
@@ -677,6 +677,27 @@ def test_restarts_rules(tmp):
                              dispatched=2, matched_rows=2, matched_distinct=2, gaps=rec)
         s = d["stops"][0]
         check(s["gap_range_ok"] is ok, f"a record from 10:00:{start} for an end at 10:00:10: range_ok {ok}: {d['reason']}")
+
+    # A killed collector: what is sent before its replacement is ready is lost too. Allowed up to the measured ready
+    # time only, and the record must cover it. The window before the end stays as it is.
+    ready = "2026-12-23 10:00:13.500000"
+    for name, lost, to, rdy, target, want in (
+            ("coll-after-ready", "13.090", "14", ready, "collector", None),
+            ("coll-late-call", "13.900", "14", ready, "collector", "outside the kill window"),
+            ("coll-uncovered", "12.100", "10", ready, "collector", "does not cover 1 lost record(s)"),
+            ("coll-to-limit", "13.090", "16", ready, "collector", None),
+            ("coll-to-far", "13.090", "18", ready, "collector", "which is not within"),
+            ("coll-before", "06.900", "14", ready, "collector", "more than 2 s before the container ended"),
+            ("coll-no-ready", "13.090", "14", "", "collector", "outside the kill window"),
+            ("gw-after-ready", "13.090", "10", ready, "gateway", "outside the kill window")):
+        rec = [{"id": "gap-1", "part": target, "reason": "unclean-stop",
+                "from": "2026-12-23T10:00:07Z", "to": f"2026-12-23T10:00:{to}Z"}]
+        d, _ = restarts_case(tmp, name, method="crictl-kill", target=target, container_ended=end, container_ready=rdy,
+                             dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
+                             times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): f"2026-12-23T10:00:{lost}Z"}, gaps=rec)
+        check(d["pass"] is (want is None) and (want is None or want in d["reason"])
+              and d["stops"][0]["container_ready"] == (rdy or None),
+              f"{name}: lost at 10:00:{lost}, record to 10:00:{to}: want {want!r}: {d['reason']}")
 
     # Rule 3: two audit-gap records for one kill stop fail.
     two = [gap_ok[0], {"id": "gap-2", "part": "gateway", "reason": "unclean-stop",

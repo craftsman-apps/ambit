@@ -65,6 +65,8 @@ const (
 	gapStoreLag   = 2 * time.Second  // ClickHouse can be seen away from this long after a collector's end
 	gapStoreBack  = 45 * time.Second // a failed batch can wait this long for its next try after ClickHouse is back (30 s, plus half)
 	gapCleanFor   = 10 * time.Minute // a clean collector end waits this long for the news that ClickHouse was away
+	gapAfter      = 3 * time.Second  // a restarted collector takes records this long after its start: until then a batch can be sent to it and lost
+	gapRestart    = 10 * time.Second // the kubelet's first back-off; a container that starts later left the Service long before
 	gapClaim      = time.Minute      // one console has this long to deliver a record before another may try
 	gapObserved   = 1000             // observations waiting while the Kubernetes API does not answer
 	gapTick       = 5 * time.Second  // how often the state is written and records are sent
@@ -125,6 +127,7 @@ type podEnd struct {
 	At      time.Time `json:"at"`                // when it ended or was removed
 	Unclean bool      `json:"unclean,omitempty"` // exit code other than 0, or no end state
 	Lost    bool      `json:"lost,omitempty"`    // no end state
+	Until   time.Time `json:"until,omitzero"`    // a collector container that restarts in its pod: until it takes records again
 
 	NeverReady bool `json:"-"` // a collector exit before its pod was ever ready: it received no record
 	FirstLook  bool `json:"-"` // an earlier exit of a collector that is ready when this console sees it first
@@ -218,7 +221,7 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 			s.Down.IDs = append(s.Down.IDs, e.ID)
 			continue
 		}
-		added = append(added, gap{IDs: []string{e.ID}, Part: e.Part, Reason: reason, From: from, To: e.At})
+		added = append(added, gap{IDs: []string{e.ID}, Part: e.Part, Reason: reason, From: from, To: later(e.At, e.Until)})
 	}
 	if r := o.Collector; r != nil && r.Ready {
 		s.CollectorSeen = true
@@ -399,7 +402,17 @@ func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 						}
 					}
 				}
-				out = append(out, podEnd{ID: id + strconv.FormatInt(t.FinishedAt.Unix(), 10), Part: part, Since: since, At: at, Unclean: t.ExitCode != 0,
+				// A collector that restarts in its pod: the pod stays in the Service for a moment, and what is sent to it before the new
+				// container listens is lost, also while another collector is ready. A pod that is being removed left the Service first.
+				var until time.Time
+				if part == partCollector && !deleted && p.DeletionTimestamp == nil {
+					start := at
+					if r := c.State.Running; r != nil && r.StartedAt.Time.After(at) && r.StartedAt.Time.Sub(at) <= gapRestart {
+						start = r.StartedAt.Time
+					}
+					until = start.Add(gapAfter)
+				}
+				out = append(out, podEnd{ID: id + strconv.FormatInt(t.FinishedAt.Unix(), 10), Part: part, Since: since, At: at, Until: until, Unclean: t.ExitCode != 0,
 					NeverReady: neverReady, FirstLook: failed && prev == nil && podReady(p)})
 			}
 		}

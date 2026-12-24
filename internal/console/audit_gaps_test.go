@@ -49,6 +49,13 @@ func ended(p *corev1.Pod, code int32, at time.Time) *corev1.Pod {
 	return q
 }
 
+// removing is p with its deletion requested at `at`: it has left the Service before its container stops.
+func removing(p *corev1.Pod, at time.Time) *corev1.Pod {
+	q := p.DeepCopy()
+	q.DeletionTimestamp = &metav1.Time{Time: at}
+	return q
+}
+
 // restarted is p after its container ended at `at` with code and runs again, not yet ready.
 func restarted(p *corev1.Pod, code int32, at time.Time) *corev1.Pod {
 	q := setReady(p, false, at)
@@ -181,7 +188,7 @@ func TestAuditGapCollectorEndedWhileClickHouseWasAway(t *testing.T) {
 	r.see(col, col2, ch)
 	r.see(setReady(ch, false, gapAt(-60)))
 	r.see(ended(col, 0, gapAt(0))) // a clean end: what it still held for ClickHouse is gone
-	r.want(t, "collector store-away -63 0")
+	r.want(t, "collector store-away -63 3")
 	// with one collector the time without a ready one is part of the same record
 	r = newGapRig(fake.NewClientBuilder().Build())
 	r.see(col, ch)
@@ -624,7 +631,7 @@ func TestAuditGapReadyThenKilled(t *testing.T) {
 	killed.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 		ExitCode: 137, StartedAt: metav1.NewTime(gapAt(-100)), FinishedAt: metav1.NewTime(gapAt(0))}}
 	r.see(killed)
-	r.want(t, "collector unclean-stop -3 0")
+	r.want(t, "collector unclean-stop -3 3")
 }
 
 // Ready, killed, and the pod never Ready again: still one record (the other collector keeps the pipeline ready).
@@ -637,7 +644,7 @@ func TestAuditGapReadyKilledNeverReadyAgain(t *testing.T) {
 		ExitCode: 1, StartedAt: metav1.NewTime(gapAt(-100)), FinishedAt: metav1.NewTime(gapAt(0))}}
 	r.see(dead)
 	r.see(setReady(col, false, gapAt(30))) // still not ready
-	r.want(t, "collector unclean-stop -3 0")
+	r.want(t, "collector unclean-stop -3 3")
 }
 
 // A pod that ended before Ready and is now Ready, seen only now (a late console): it cannot be sure it had never been
@@ -652,7 +659,7 @@ func TestAuditGapCollectorReadyNowWithEarlierEndRecords(t *testing.T) {
 	newGapRig(cl).see(gapPod("col-2", "ambit-otel-collector"), ch) // a console has seen a ready collector before
 	r := newGapRig(cl)
 	r.see(nowReady, ch)
-	r.want(t, "collector unclean-stop -803 -800")
+	r.want(t, "collector unclean-stop -803 -797")
 }
 
 // A pod that was Ready, was killed (records were lost), and whose second run ended at once while ClickHouse was away:
@@ -670,7 +677,7 @@ func TestAuditGapKilledAfterReadyThenSecondRunEnds(t *testing.T) {
 		ExitCode: 1, StartedAt: metav1.NewTime(gapAt(10)), FinishedAt: metav1.NewTime(gapAt(10))}}
 	r := newGapRig(fake.NewClientBuilder().Build())
 	r.see(seen, col2, ch)
-	r.want(t, "collector unclean-stop 7 10")
+	r.want(t, "collector unclean-stop 7 13")
 }
 
 // neverReadyPod adds Initialized=True before Ready=False to a pod that was never Ready (the kubelet writes both with
@@ -715,7 +722,7 @@ func TestAuditGapCleanStopThenStoreAway(t *testing.T) {
 	again.Status.ContainerStatuses[0].LastTerminationState = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 		ExitCode: 0, StartedAt: metav1.NewTime(gapAt(0)), FinishedAt: metav1.NewTime(gapAt(5))}}
 	r.see(again)
-	r.want(t, "collector store-away 0 5")
+	r.want(t, "collector store-away 0 8")
 }
 
 // A pod the console has just seen Ready was Ready, whatever its Initialized time says (a node clock can be wrong):
@@ -730,7 +737,7 @@ func TestAuditGapReadyPodWithFutureInitializedThenKilled(t *testing.T) {
 	killed.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 		ExitCode: 137, StartedAt: metav1.NewTime(gapAt(-100)), FinishedAt: metav1.NewTime(gapAt(0))}}
 	r.see(killed)
-	r.want(t, "collector unclean-stop -3 0")
+	r.want(t, "collector unclean-stop -3 3")
 }
 
 // A kill can take records that are older than 2 s: the collector batches for 2 s and a call is sent before its record is
@@ -755,8 +762,8 @@ func TestAuditGapCleanEndSeenBeforeStoreAway(t *testing.T) {
 		{"deleted, store away before", -1, "collector store-away -4 0", false},
 		{"deleted, store away in the same second", 0, "collector store-away -3 0", false},
 		{"deleted, store away 2 s later", 2, "collector store-away -3 0", false},
-		{"restarted, store away before", -1, "collector store-away -4 0", true},
-		{"restarted, store away 1 s later", 1, "collector store-away -3 0", true},
+		{"restarted, store away before", -1, "collector store-away -4 3", true},
+		{"restarted, store away 1 s later", 1, "collector store-away -3 3", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, _, _, col, ch := audited()
@@ -769,8 +776,8 @@ func TestAuditGapCleanEndSeenBeforeStoreAway(t *testing.T) {
 				if c.reuse {
 					r.see(restarted(col, 0, gapAt(0)))
 				} else {
-					r.see(ended(col, 0, gapAt(0)))
-					r.gone(ended(col, 0, gapAt(0)))
+					r.see(ended(removing(col, gapAt(0)), 0, gapAt(0)))
+					r.gone(ended(removing(col, gapAt(0)), 0, gapAt(0)))
 				}
 			}
 			a.want(t)
@@ -869,8 +876,8 @@ func TestAuditGapCollectorEndsSoonAfterStoreBack(t *testing.T) {
 			r.see(setReady(ch, false, gapAt(-30)))
 			r.see(setReady(ch, true, gapAt(-5)))
 			r.now = gapAt(c.at)
-			r.see(ended(col, c.code, gapAt(c.at)))
-			r.gone(ended(col, c.code, gapAt(c.at)))
+			r.see(ended(removing(col, gapAt(c.at)), c.code, gapAt(c.at)))
+			r.gone(ended(removing(col, gapAt(c.at)), c.code, gapAt(c.at)))
 			r.want(t, c.recorded...)
 		})
 	}
@@ -928,7 +935,7 @@ func TestAuditGapNeverReadyEndIsKnownToLaterConsoles(t *testing.T) {
 			b := newGapRig(cl)
 			b.see(col, ready, ch)
 			b.see(restarted(ready, 137, gapAt(100)))
-			b.want(t, "collector unclean-stop 97 100")
+			b.want(t, "collector unclean-stop 97 103")
 		})
 	}
 }
@@ -947,7 +954,7 @@ func TestAuditGapKilledEndAfterConsoleRestart(t *testing.T) {
 			a.see(restarted(col, 137, gapAt(0)))
 		}
 		b.see(again, col2, ch)
-		if got := append(a.records(), b.records()...); !slices.Equal(got, []string{"collector unclean-stop -3 0"}) {
+		if got := append(a.records(), b.records()...); !slices.Equal(got, []string{"collector unclean-stop -3 3"}) {
 			t.Errorf("live %v: records %q", live, got)
 		}
 	}
@@ -1003,5 +1010,80 @@ func TestAuditGapSkippedEndsAreLimited(t *testing.T) {
 	}
 	if b, _ = json.Marshal(gapState{}); strings.Contains(string(b), "skipped") {
 		t.Errorf("empty state %s", b)
+	}
+}
+
+// runningSince is p with a running container that started at `at`.
+func runningSince(p *corev1.Pod, at time.Time) *corev1.Pod {
+	q := p.DeepCopy()
+	q.Status.ContainerStatuses[0].State.Running = &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(at)}
+	return q
+}
+
+// With a second collector ready there is no time without one. The senders still reach the replaced container before it
+// listens, and a batch sent then is lost: the record lasts until the replacement can take records.
+func TestAuditGapCollectorRestartLastsUntilTheReplacementTakesRecords(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		start int // when the new container started; 0: it is not running yet
+		want  string
+	}{
+		{"started in the same second", 11, "collector unclean-stop 8 14"},
+		{"started a second later: a call dispatched at 13.09 is covered", 12, "collector unclean-stop 8 15"},
+		{"not running yet", 0, "collector unclean-stop 8 14"},
+		// after the kubelet's first back-off the pod has left the Service long ago: the later start adds no time
+		{"started after a back-off", 311, "collector unclean-stop 8 14"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, _, _, col, ch := audited()
+			r := newGapRig(fake.NewClientBuilder().Build())
+			r.see(col, gapPod("col-2", "ambit-otel-collector"), ch)
+			after := ended(col, 137, gapAt(11))
+			if c.start != 0 {
+				after = runningSince(restarted(col, 137, gapAt(11)), gapAt(c.start))
+			}
+			r.see(after)
+			r.want(t, c.want)
+		})
+	}
+}
+
+// Two consoles can see the same end first as terminated and then as running again: one record.
+func TestAuditGapCollectorRestartSeenByTwoConsolesIsOneRecord(t *testing.T) {
+	cl := fake.NewClientBuilder().Build()
+	_, _, _, col, ch := audited()
+	col2 := gapPod("col-2", "ambit-otel-collector")
+	a, b := newGapRig(cl), newGapRig(cl)
+	a.see(col, col2, ch)
+	b.see(col, col2, ch)
+	a.see(ended(col, 137, gapAt(11)))
+	b.see(runningSince(restarted(col, 137, gapAt(11)), gapAt(12)))
+	a.want(t, "collector unclean-stop 8 14")
+	b.want(t)
+}
+
+// A clean stop while ClickHouse is away: a restarted container as above; a pod that is being removed has left the Service
+// before its container stops.
+func TestAuditGapCleanCollectorEndDuringStoreAway(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		removing bool
+		want     string
+	}{
+		{"restarted in the same pod", false, "collector store-away -63 4"},
+		{"pod being removed", true, "collector store-away -63 0"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, _, _, col, ch := audited()
+			r := newGapRig(fake.NewClientBuilder().Build())
+			r.see(col, gapPod("col-2", "ambit-otel-collector"), ch)
+			r.see(setReady(ch, false, gapAt(-60)))
+			after := runningSince(restarted(col, 0, gapAt(0)), gapAt(1))
+			if c.removing {
+				after = ended(removing(col, gapAt(0)), 0, gapAt(0))
+			}
+			r.see(after)
+			r.want(t, c.want)
+		})
 	}
 }

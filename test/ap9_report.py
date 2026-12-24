@@ -735,6 +735,7 @@ def parse_counts_row(cols):
 
 KILL_WINDOW_SECONDS = 2.0
 GAP_BEFORE_SECONDS = 3.0  # where the console starts an audit-gap record, before the end (internal/console, gapBefore)
+GAP_AFTER_SECONDS = 3.0  # how long after a restarted collector's start its record lasts (internal/console, gapAfter)
 KILL_END_TOLERANCE_SECONDS = 1.0
 GAP_RANGE_TOLERANCE_SECONDS = 1.0
 RESTARTS_GAP_PART = {"gateway": "gateway", "guard": "guard", "collector": "collector",
@@ -897,6 +898,7 @@ def cmd_restarts(args):
         console_answered_raw = cols[14] if len(cols) > 14 else ""
         console_before_raw = cols[15] if len(cols) > 15 else ""
         console_after_raw = cols[16] if len(cols) > 16 else ""
+        container_ready = cols[17] if len(cols) > 17 else ""
         if wid not in windows:
             windows[wid] = {
                 "id": wid,
@@ -912,6 +914,7 @@ def cmd_restarts(args):
                 "stop_started": stop_started or None,
                 "ready_after_seconds": round(float(ready_after), 2) if ready_after not in ("", None) else None,
                 "container_ended": container_ended or None,
+                "container_ready": container_ready or None,
                 "away_seconds": parse_optional_float(away_raw),
                 "console_actions_sent": parse_optional_int(console_sent_raw),
                 "console_actions_answered": parse_optional_int(console_answered_raw),
@@ -1258,6 +1261,12 @@ def cmd_restarts(args):
             container_end_dt = parse_time(w["container_ended"]) if w["container_ended"] else None
             out["planned"] = planned
             out["container_ended"] = w["container_ended"]
+            out["container_ready"] = w["container_ready"]
+            # Only a killed collector can lose records after its end: what is sent to it before the replacement is ready.
+            # The senders of every other part end with it.
+            ready_dt = None
+            if w["target"] == "collector" and w["container_ready"]:
+                ready_dt = parse_time(w["container_ready"])
             out["away_seconds"] = w["away_seconds"]
             out["away_seconds_expected"] = None
             out["console_actions_sent"] = w["console_actions_sent"]
@@ -1399,8 +1408,12 @@ def cmd_restarts(args):
                             range_problem = "the audit-gap record cannot be checked without the container end time"
                         else:
                             exp_to = container_end_dt
+                            latest_to = exp_to  # the collector's record lasts until its replacement takes records
+                            if ready_dt is not None:
+                                latest_to = max(exp_to, ready_dt + datetime.timedelta(seconds=GAP_AFTER_SECONDS))
                             exp_from = container_end_dt - datetime.timedelta(seconds=GAP_BEFORE_SECONDS)
-                            if abs((gt - exp_to).total_seconds()) > GAP_RANGE_TOLERANCE_SECONDS:
+                            if not (-GAP_RANGE_TOLERANCE_SECONDS <= (gt - exp_to).total_seconds()
+                                    <= (latest_to - exp_to).total_seconds() + GAP_RANGE_TOLERANCE_SECONDS):
                                 range_problem = (f"the audit-gap record ends {gr.get('to')} which is not within "
                                                  f"{GAP_RANGE_TOLERANCE_SECONDS:g} s of the container end {w['container_ended']}")
                             elif abs((gf - exp_from).total_seconds()) > GAP_RANGE_TOLERANCE_SECONDS:
@@ -1434,6 +1447,9 @@ def cmd_restarts(args):
                 if recency_measurable:
                     times = w["dispatch_times"]
                     within = outside = without = 0
+                    after_end = KILL_END_TOLERANCE_SECONDS
+                    if ready_dt is not None:
+                        after_end = max(after_end, (ready_dt - container_end_dt).total_seconds())
                     ages = []
                     for h in lost_hashes:
                         t = times.get(h)
@@ -1442,7 +1458,7 @@ def cmd_restarts(args):
                             continue
                         age = (container_end_dt - t).total_seconds()
                         ages.append(age)
-                        if -KILL_END_TOLERANCE_SECONDS <= age <= KILL_WINDOW_SECONDS + KILL_END_TOLERANCE_SECONDS:
+                        if -after_end <= age <= KILL_WINDOW_SECONDS + KILL_END_TOLERANCE_SECONDS:
                             within += 1
                         else:
                             outside += 1

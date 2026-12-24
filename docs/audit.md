@@ -127,10 +127,12 @@ Ambit does not say how many records a crash lost: the gateway counts nothing, an
 
 | What happened | `ambit.gap.reason` | Time in the record |
 |---|---|---|
-| A container of a gateway, the guard, the controller, `ambit-auth` or the collector ended with an exit code other than 0 | `unclean-stop` | from 3 seconds before the end until the end |
+| A container of a gateway, the guard, the controller, `ambit-auth` or the collector ended with an exit code other than 0 | `unclean-stop` | from 3 seconds before the end until the end (a collector that restarts in its pod: see below) |
 | Such a pod was removed while its container ran, so there is no end state | `pod-lost` | from 3 seconds before the pod stopped being ready until the removal |
 | No collector was ready | `no-collector` | from the last ready moment until the next one |
-| A collector ended, cleanly or not, while the bundled ClickHouse had no ready pod, at most 2 seconds before that, or up to 45 seconds after it was ready again | `store-away` | from 3 seconds before ClickHouse was away, or before the collector ended when that came first, until the end |
+| A collector ended, cleanly or not, while the bundled ClickHouse had no ready pod, at most 2 seconds before that, or up to 45 seconds after it was ready again | `store-away` | from 3 seconds before ClickHouse was away, or before the collector ended when that came first, until the end (a collector that restarts in its pod: see below) |
+
+A collector whose container restarts in its pod can lose records for a moment longer: the gateways can still send to it before the new container takes records, also while the other collector is ready. Its record lasts until 3 seconds after the new container started (3 seconds after the end when the console does not yet see it running, or when it starts more than 10 seconds after the end). A collector pod that is being removed stops receiving before its container stops, so its record is not made longer.
 
 One event gives one record. When the collector ends and is then not ready, that is one record: it has the reason of the end and lasts until a collector is ready again. A clean stop, a rollout, a pod that never started and a part that you switch off give no record. A removal of the only collector pod (`kubectl delete pod`, a node drain) leaves a time without a ready collector, and that is recorded.
 

@@ -564,6 +564,7 @@ check "killok: exit code 0" "$rc" 0
 check "killok: pass true" "$(json_field "$STUB/out-killok/restarts.json" pass)" True
 check "killok: planned false" "$(json_field "$STUB/out-killok/restarts.json" stops.0.planned)" False
 check "killok: container end recorded" "$(json_field "$STUB/out-killok/restarts.json" stops.0.container_ended)" "$(cat "$STUB/state-killok/container-ended")"
+check "killok: the time the new container was ready is recorded" "$(json_field "$STUB/out-killok/restarts.json" stops.0.container_ready | grep -c '^[0-9]\{4\}-[0-9-]* [0-9:.]*$')" 1
 
 # A stop id with a character the gateway does not accept puts only allowed characters in the session prefix and the
 # load file names; collect_window_hashes still finds the hash file through stats.tsv.

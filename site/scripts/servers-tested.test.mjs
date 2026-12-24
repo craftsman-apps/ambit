@@ -19,6 +19,7 @@ const notWorking = needs + fails;
 const settingsRequired = servers.filter((s) => s.settingsRequired);
 const YOUR_SETTINGS = 'Your own settings (the list marks them as required)';
 const settingCell = (s) => s.setting || (s.settingsRequired ? YOUR_SETTINGS : 'None');
+const noExtra = servers.filter((s) => settingCell(s) === 'None').length;
 
 test('the servers-tested data file has 59 unique rows and the four plain results', () => {
   assert.equal(total, 59);
@@ -72,6 +73,11 @@ test('the text numbers on the servers-tested page match the data file: 59, 45, 6
   assert.ok(page.includes(`${notWorking} do not start`), 'the page does not state the 14 servers that do not start');
   assert.ok(page.includes(`${callWorks + shows} servers answered`), 'the page does not state the 45 servers that answered');
   assert.ok(page.includes('The list marks settings as required for 24 servers; the test supplied invented placeholder values for them'), 'How we tested does not state the 24 invented-value servers');
+  assert.equal(noExtra, 29);
+  assert.ok(page.includes(`${noExtra} were tested with no extra setting. Of all ${total} servers, ${notWorking} do not start`), 'How we tested does not state the 29 no-extra-setting servers and the 14 that do not start');
+  assert.ok(!page.includes('29 ran with no extra setting. The other 14 do not start'), 'the page still has the old no-extra-setting sentence');
+  assert.ok(page.includes('The test ran on 2026-12-24 with the 0.10.0 code before its release (commit 16cc1db1)'), 'the page does not state the pre-release test commit');
+  assert.equal((page.match(/before its release/g) ?? []).length, 1, 'the page states the pre-release test more than once');
   assert.ok(page.includes('For the 24 servers whose list entry marks settings as required, the test supplied invented placeholder values'), 'No real accounts does not state the 24 invented-value servers');
   assert.ok(page.includes('Your own settings (the list marks them as required)'));
   assert.ok(page.includes('ToolHive</Link> is an open-source project that runs MCP servers as containers in your cluster. Ambit uses it to run container servers'));

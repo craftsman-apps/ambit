@@ -323,6 +323,12 @@ test('the servers-tested page has the exact answer, one canonical, and one table
   assert.ok(text.includes(`The list marks settings as required for ${requiresSettings} servers`), 'the settings-required count is missing in How we tested');
   assert.ok(text.includes(`For the ${requiresSettings} servers whose list entry marks settings as required`), 'the settings-required count is missing in No real accounts');
   assert.equal(requiresSettings, 24);
+  const noExtra = servers.filter((s) => !s.setting && !s.settingsRequired).length;
+  assert.equal(noExtra, 29);
+  assert.ok(text.includes(`${noExtra} were tested with no extra setting. Of all ${total} servers, ${notWorking} do not start`), 'the no-extra-setting and not-start counts are missing');
+  assert.ok(!text.includes('29 ran with no extra setting. The other 14 do not start'), 'the old no-extra-setting sentence is present');
+  assert.ok(text.includes('The test ran on 2026-12-24 with the 0.10.0 code before its release (commit 16cc1db1)'), 'the pre-release test commit is missing');
+  assert.equal((text.match(/before its release/g) ?? []).length, 1, 'the pre-release test is stated more than once');
   assert.equal($('main table').length, 1, 'one table of servers expected');
   const table = $('main table').first();
   assert.deepEqual(table.find('thead th').map((_, el) => $(el).text().trim()).get(), ['Server', 'Result', 'Setting needed', 'Note']);

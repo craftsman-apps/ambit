@@ -18,7 +18,7 @@ export default function ServersTested(): ReactNode {
       lede={<>
         45 of the 59 container servers in ToolHive's public list start and show their tools through Ambit 0.10.0.{' '}
         Works here means the server started with Ambit's default limits (read-only root disk, non-root user, no added rights), an <Term id="mcp">MCP</Term> client saw its tools, and for 6 servers a tool call (one request to a tool) was made and succeeded.{' '}
-        Tested on 2026-12-24 with Ambit 0.10.0 and ToolHive's public list at commit <code>ff8121f098abd57fead1cf282b117fded8ee0dfc</code>.
+        The test ran on 2026-12-24 with the 0.10.0 code before its release (commit 16cc1db1). It used ToolHive's public list at commit <code>ff8121f098abd57fead1cf282b117fded8ee0dfc</code>.
       </>}
     >
       <Block alt mk="How we tested" title="Each server started in Ambit with the default limits."
@@ -28,7 +28,7 @@ export default function ServersTested(): ReactNode {
           <><b>List tools.</b> An MCP client connected through Ambit and asked each server for its list of tools. 45 servers answered.</>,
           <><b>Call one tool.</b> For 6 servers, a harmless read-only tool call was made and succeeded.</>,
         ]} />
-        <p className="tfoot">The list marks settings as required for 24 servers; the test supplied invented placeholder values for them, for example a token that is not real. Of the other 35 servers, 6 needed the temporary folder setting below and 29 ran with no extra setting. The other 14 do not start: 9 need your settings or an account, and 5 stopped for another reason. The result and note in each row say which.</p>
+        <p className="tfoot">The list marks settings as required for 24 servers; the test supplied invented placeholder values for them, for example a token that is not real. Of the other 35 servers, 6 needed the temporary folder setting below and 29 were tested with no extra setting. Of all 59 servers, 14 do not start: 9 need your settings or an account, and 5 stopped for another reason. The result and note in each row say which.</p>
       </Block>
 
       <Block mk="The table" title="The 59 container servers, one row each."
@@ -37,11 +37,11 @@ export default function ServersTested(): ReactNode {
         </>}>
         <TableBox
           wide
-          label="The 59 container servers from ToolHive's public list, tested in Ambit 0.10.0"
+          label="The 59 container servers from ToolHive's public list"
           head={['Server', 'Result', 'Setting needed', 'Note']}
           rows={SERVERS.map((s) => [s.name, s.result, s.setting || (s.settingsRequired ? 'Your own settings (the list marks them as required)' : 'None'), s.note || ''])}
         />
-        <p className="tfoot">Rows are sorted by server name. Tested on 2026-12-24 with Ambit 0.10.0 and ToolHive's list at commit <code>ff8121f098abd57fead1cf282b117fded8ee0dfc</code>.</p>
+        <p className="tfoot">Rows are sorted by server name. Tested on 2026-12-24 with ToolHive's list at commit <code>ff8121f098abd57fead1cf282b117fded8ee0dfc</code>.</p>
       </Block>
 
       <Block alt mk="The setting" title="One Server with a temporary folder."
@@ -63,7 +63,7 @@ spec:
         <Limits items={[
           <><b>No real accounts or keys.</b> We used no real accounts, keys or vendor data. For the 24 servers whose list entry marks settings as required, the test supplied invented placeholder values, for example a token that is not real. For most servers, no tool call was made; for 6 servers a harmless read-only tool call succeeded.</>,
           <><b>Servers at a vendor's address.</b> The 49 servers at a vendor's address were only looked at without a sign-in, so this page gives no result for them. They are not in the table.</>,
-          <><b>Newer images can behave differently.</b> These results are for the image digests in the list at commit <code>ff8121f098abd57fead1cf282b117fded8ee0dfc</code>, tested on 2026-12-24 with Ambit 0.10.0. A newer image or a changed list can give another result.</>,
+          <><b>Newer images can behave differently.</b> These results are for the image digests in the list at commit <code>ff8121f098abd57fead1cf282b117fded8ee0dfc</code>, tested on 2026-12-24. A newer image or a changed list can give another result.</>,
           <><b>Only the temporary folder setting was tried.</b> We did not supply real config files, databases, accounts or keys. A server marked needs your settings or account was not started with yours; it may start with them.</>,
         ]} />
       </Block>

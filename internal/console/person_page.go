@@ -234,6 +234,16 @@ func (e erasures) covers(email string, since time.Time) bool {
 	return slices.ContainsFunc(periods, func(p erasePeriod) bool { return p.To.IsZero() || p.To.After(since) })
 }
 
+// periodsOf returns the erasure marks of an address: marked says whether it was ever erased, and periods is nil for a mark
+// without a period (the whole history is erased).
+func (e erasures) periodsOf(email string) (periods []erasePeriod, marked bool) {
+	if e.salt == nil {
+		return nil, false
+	}
+	periods, marked = e.marks[capture.SubjectHash(e.salt, strings.ToLower(strings.TrimSpace(email)))]
+	return periods, marked
+}
+
 func (c *Catalog) personPage(w http.ResponseWriter, r *http.Request, s Session) {
 	w.Header().Set("Cache-Control", "no-store")
 	h, err := c.holderByID(r.Context(), r.PathValue("id"))

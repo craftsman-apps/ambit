@@ -14,6 +14,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	limitlist "github.com/craftsman-apps/ambit/internal/budget"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/utils/ptr"
 )
 
@@ -95,7 +96,7 @@ func TestMyBudgetRolesAndSessionOnly(t *testing.T) {
 	eng := aBudget("eng", v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100), UserRequestsPerDay: ptr.To[int64](10)})
 	sales := aBudget("sales", v1.BudgetSpec{Group: "sales", GroupRequestsPerDay: ptr.To[int64](100)})
 	data := map[string]string{
-		myBudgetLimit(t, eng, "group", "requests", "day").Key(budgetDomain, "eng", "", myBudgetNow):       "5",
+		myBudgetLimit(t, eng, "group", "requests", "day").Key(budgetDomain, "eng", "", myBudgetNow):         "5",
 		myBudgetLimit(t, eng, "user", "requests", "day").Key(budgetDomain, "eng", viewerEmail, myBudgetNow): "2",
 		myBudgetLimit(t, eng, "user", "requests", "day").Key(budgetDomain, "eng", ownerEmail, myBudgetNow):  "3",
 		myBudgetLimit(t, sales, "group", "requests", "day").Key(budgetDomain, "sales", "", myBudgetNow):     "7",
@@ -545,6 +546,138 @@ func TestMyBudgetHostileGroupNameAndEmail(t *testing.T) {
 					}
 				}
 			}
+		}
+	})
+}
+
+// limits.enabled=false: the route is still there and answers an empty list, so the Overview shows the "no Budget applies"
+// line instead of an error.
+func TestMyBudgetWithoutLimits(t *testing.T) {
+	f := newViewsFixture(t)
+	h := NewServer(f.auth, testSPA, LoginOptions{}, &Catalog{Client: f.c, Namespace: testNS})
+	r := do(t, h, "GET", "/api/me/budget", f.cookies["viewer"], nil)
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"budgets":[]`) || !strings.Contains(r.Body.String(), `"countsMissing":false`) {
+		t.Fatalf("without limits: %d %s", r.Code, r.Body)
+	}
+	var got MyBudget
+	if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil || len(got.Budgets) != 0 || got.CountsMissing {
+		t.Fatalf("without limits: %+v %v", got, err)
+	}
+}
+
+// A longer group name with only a person limit must not take a real limit's key through one of the four daily display
+// patterns: the admin Budgets page still shows the person in the shorter group, and the person's own use is known.
+func TestMyBudgetLongerGroupWithOnlyPersonLimit(t *testing.T) {
+	f := newViewsFixture(t)
+	alice := "alice@example.com"
+	eng := aBudget("eng", v1.BudgetSpec{Group: "eng", UserRequestsPerDay: ptr.To[int64](10)})
+	longer := aBudget("longer", v1.BudgetSpec{Group: "eng_user_alice@example.com", UserDollarsPerMonth: "5"})
+	key := myBudgetLimit(t, eng, "user", "requests", "day").Key(budgetDomain, "eng", alice, myBudgetNow)
+	display := limitlist.Limit{Scope: "group", What: limitlist.Requests, Window: limitlist.Day, GroupKey: "group"}.Key(budgetDomain, longer.Spec.Group, "", myBudgetNow)
+	if key != display {
+		t.Fatal("the test setup did not collide the key with the longer group's display pattern")
+	}
+	f.setMyBudgets(t, map[string]string{key: "4"}, eng, longer)
+	views := decodeAs[[]BudgetView](t, do(t, f.h, "GET", "/api/budgets", f.cookies["admin"], nil).Body.String())
+	foundEng := false
+	for _, v := range views {
+		switch v.Group {
+		case "eng":
+			l := limitAtBudget(t, v, "person", "day", "requests")
+			if len(l.Users) != 1 || l.Users[0].Email != alice || l.Users[0].Used != 4 {
+				t.Errorf("eng does not show Alice: %+v", l.Users)
+			}
+			foundEng = true
+		case longer.Spec.Group:
+			for _, l := range v.Limits {
+				for _, u := range l.Users {
+					if u.Email == alice {
+						t.Errorf("the longer group took Alice's key: %+v", u)
+					}
+				}
+			}
+		}
+	}
+	if !foundEng {
+		t.Fatalf("no eng budget in %+v", views)
+	}
+	cookie := f.myBudgetSession(t, alice, "", RoleViewer, "eng")
+	got, body := myBudgetOf(t, f, cookie)
+	if l := limitAt(t, got.Budgets[0], "person", "day", "requests"); l.Used == nil || *l.Used != 4 {
+		t.Errorf("Alice's own use was hidden or wrong: %+v (%s)", l, body)
+	}
+}
+
+// When the present holder of an address was erased, the owner record and the erasure marks are read directly: windows in
+// which an earlier or erased holder used the address are unknown, and only windows after the erasure can show use.
+func TestMyBudgetErasedHolderOfTheAddress(t *testing.T) {
+	ctx := context.Background()
+	newMarks := func(t *testing.T) *CaptureKeys {
+		t.Helper()
+		marks := &CaptureKeys{Kube: kubefake.NewClientset(), Namespace: testNS}
+		if _, err := marks.EnsureSalt(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return marks
+	}
+	mark := func(t *testing.T, marks *CaptureKeys, email string, from, to time.Time) {
+		t.Helper()
+		h, err := marks.SubjectHash(ctx, email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := marks.MarkErasedPeriod(ctx, h, from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	t.Run("present holder erased", func(t *testing.T) {
+		f := newViewsFixture(t)
+		marks := newMarks(t)
+		f.cat.Erased = marks
+		eng := aBudget("eng", allWindows)
+		week := myBudgetLimit(t, eng, "user", "dollars", "week")
+		minute := myBudgetLimit(t, eng, "user", "requests", "minute")
+		data := map[string]string{
+			week.Key(budgetDomain, "eng", viewerEmail, myBudgetNow):   myBudgetUnits(week, 4),
+			minute.Key(budgetDomain, "eng", viewerEmail, myBudgetNow): "4",
+		}
+		f.setMyBudgets(t, data, eng)
+		f.move(t, viewerEmail, moved)
+		mark(t, marks, viewerEmail, moved, myBudgetNow)
+		current := f.myBudgetSession(t, viewerEmail, nextPerson, RoleViewer, "eng")
+		got, body := myBudgetOf(t, f, current)
+		if len(got.Budgets) != 1 {
+			t.Fatalf("%s", body)
+		}
+		if l := limitAt(t, got.Budgets[0], "person", "week", "dollars"); l.Used != nil || l.Percent != nil {
+			t.Errorf("week use with an erased holder shown: %+v (%s)", l, body)
+		}
+		if l := limitAt(t, got.Budgets[0], "person", "minute", "requests"); l.Used != nil || l.Percent != nil {
+			t.Errorf("minute use inside the erased holder's period shown: %+v (%s)", l, body)
+		}
+	})
+	t.Run("earlier holder erased", func(t *testing.T) {
+		f := newViewsFixture(t)
+		marks := newMarks(t)
+		f.cat.Erased = marks
+		eng := aBudget("eng", allWindows)
+		week := myBudgetLimit(t, eng, "user", "dollars", "week")
+		minute := myBudgetLimit(t, eng, "user", "requests", "minute")
+		data := map[string]string{
+			week.Key(budgetDomain, "eng", viewerEmail, myBudgetNow):   myBudgetUnits(week, 4),
+			minute.Key(budgetDomain, "eng", viewerEmail, myBudgetNow): "4",
+		}
+		f.setMyBudgets(t, data, eng)
+		f.move(t, viewerEmail, moved)
+		mark(t, marks, viewerEmail, time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), moved)
+		current := f.myBudgetSession(t, viewerEmail, nextPerson, RoleViewer, "eng")
+		got, body := myBudgetOf(t, f, current)
+		if l := limitAt(t, got.Budgets[0], "person", "week", "dollars"); l.Used != nil || l.Percent != nil {
+			t.Errorf("week use with an erased earlier holder shown: %+v (%s)", l, body)
+		}
+		if l := limitAt(t, got.Budgets[0], "person", "minute", "requests"); l.Used == nil || *l.Used != 4 {
+			t.Errorf("minute use after the earlier holder hidden: %+v (%s)", l, body)
 		}
 	})
 }

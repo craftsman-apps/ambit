@@ -91,13 +91,16 @@ test("loading shows the card skeleton, then the person's own limits", async ({ p
   await expect(card.getByTestId("my-limit")).toHaveCount(4);
 });
 
-test("no budget applies: one line, with the agents sentence", async ({ page }) => {
+test("limits off (empty answer): one line, with the agents sentence, and no error", async ({ page }) => {
+  // limits.enabled=false: GET /api/me/budget answers an empty list, not 404, so the card says that no Budget applies.
   await mock(page, { budgets: [], countsMissing: false });
   await open(page);
   const card = page.getByTestId("my-budget");
   await expect(card).toContainText("No budget applies to you.");
   await expect(card).toContainText(AGENTS_SENTENCE);
   await expect(card.getByTestId("my-limit")).toHaveCount(0);
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Retry" })).toHaveCount(0);
 });
 
 test("an error shows the reason, and Retry works with the keyboard", async ({ page }) => {

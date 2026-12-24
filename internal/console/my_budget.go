@@ -16,6 +16,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	limitlist "github.com/craftsman-apps/ambit/internal/budget"
 	"github.com/craftsman-apps/ambit/internal/identity"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -38,9 +39,9 @@ type MyBudgetView struct {
 // is unknown: never 0). A group limit has State only, never the group's limit, use or percent: in a small group those would
 // show what another person used. State is empty when the use is unknown.
 type MyBudgetLimit struct {
-	Per      string    `json:"per"`              // "person" or "group"
-	Window   string    `json:"window"`           // "month", "week", "day" or "minute"
-	Kind     string    `json:"kind"`             // "dollars" (estimated) or "requests"
+	Per      string    `json:"per"`               // "person" or "group"
+	Window   string    `json:"window"`            // "month", "week", "day" or "minute"
+	Kind     string    `json:"kind"`              // "dollars" (estimated) or "requests"
 	Limit    *float64  `json:"limit,omitempty"`   // a person limit only
 	Used     *float64  `json:"used,omitempty"`    // a person limit only
 	Percent  *int      `json:"percent,omitempty"` // a person limit only
@@ -49,17 +50,84 @@ type MyBudgetLimit struct {
 }
 
 func (c *Catalog) myBudget(w http.ResponseWriter, r *http.Request, s Session) {
-	if c.Budgets == nil {
-		writeErr(w, http.StatusNotFound, "budgets are off")
-		return
-	}
-	out, err := c.ownBudget(r.Context(), c.Budgets, s)
-	if err != nil {
-		serverErr(w, err)
-		return
+	out := MyBudget{Budgets: []MyBudgetView{}}
+	if c.Budgets != nil { // limits.enabled=false: an empty list, so the card says that no Budget applies
+		var err error
+		out, err = c.ownBudget(r.Context(), c.Budgets, s)
+		if err != nil {
+			serverErr(w, err)
+			return
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
+}
+
+// ownUseHistory are the facts of an address that make a window's counter not only the session person's use: an earlier
+// holder, or an erased holder (also the present holder erased). A window that overlaps one of them is unknown.
+type ownUseHistory struct {
+	hideAll  bool
+	moved    bool
+	since    time.Time
+	erased   []erasePeriod
+	noPeriod bool
+}
+
+func (h ownUseHistory) hidden(window string, now time.Time) bool {
+	if h.hideAll || h.noPeriod {
+		return true
+	}
+	start := limitlist.WindowStart(window, now)
+	if h.moved && !h.since.Before(start) {
+		return true
+	}
+	end := windowEnd(window, start)
+	for _, p := range h.erased {
+		if !p.From.IsZero() && !p.From.Before(end) {
+			continue // the erased holder started at or after the end of this window
+		}
+		if !p.To.IsZero() && p.To.Before(start) {
+			continue // the erased holder ended before this window began
+		}
+		return true
+	}
+	return false
+}
+
+// readOwnUseHistory reads the owner record and the erasure marks directly, also when the present holder was erased and
+// holder() answers errNoPerson: the address's earlier and erased holders still share its counters.
+func (c *Catalog) readOwnUseHistory(ctx context.Context, email, sessionPerson string, h *ownUseHistory) error {
+	o, err := c.Keys.owner(ctx, email)
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return err
+	case o.Kind != "" || o.service():
+		h.hideAll = true
+		return nil
+	default:
+		held := holderOf(o)
+		h.moved, h.since = held.earlier, held.since
+		if o.Released {
+			h.hideAll = true
+		}
+		if sessionPerson != "" && held.Person != "" && sessionPerson != held.Person {
+			h.hideAll = true
+		}
+	}
+	erased, err := readErasures(ctx, c.Erased)
+	if err != nil {
+		return err
+	}
+	periods, marked := erased.periodsOf(email)
+	if marked {
+		if len(periods) == 0 {
+			h.noPeriod = true
+		} else {
+			h.erased = periods
+		}
+	}
+	return nil
 }
 
 // ownBudget reads the person's own counters by exact key (no scan): a person limit's key carries the session's address,
@@ -79,22 +147,14 @@ func (c *Catalog) ownBudget(ctx context.Context, b *Budgets, s Session) (MyBudge
 	if !ok {
 		email = strings.ToLower(strings.TrimSpace(s.Email))
 	}
-	// The counters are kept by address. When the address moved to another person, a window in which the earlier holder used
-	// it is not this person's count. A session that names another person than the address's present holder gets no own use.
-	hideOwn, moved := false, false
-	var since time.Time
+	// The counters are kept by address. When the address moved to another person or a holder was erased, a window in which
+	// that holder used it is not this person's count. A session that names another person than the present holder gets no
+	// own use.
+	var history ownUseHistory
 	if c.Keys != nil {
-		h, err := c.holder(ctx, email)
-		switch {
-		case err == nil:
-			moved, since = h.earlier, h.since
-			if s.Person != "" && h.Person != "" && s.Person != h.Person {
-				hideOwn = true
-			}
-		case errors.Is(err, errNoPerson):
-		default:
+		if err := c.readOwnUseHistory(ctx, email, s.Person, &history); err != nil {
 			slog.Warn("my budget: the holder of the address is not known", "err", err)
-			hideOwn = true
+			history.hideAll = true
 		}
 	}
 	groups := map[string]bool{}
@@ -134,8 +194,7 @@ func (c *Catalog) ownBudget(ctx context.Context, b *Budgets, s Session) (MyBudge
 				p.hidden = !keyIsMine(patterns, p.key, bu.Spec.Group, l, "")
 			} else {
 				p.key = l.Key(budgetDomain, bu.Spec.Group, email, now)
-				p.hidden = !keyIsMine(patterns, p.key, bu.Spec.Group, l, email) || hideOwn ||
-					moved && !since.Before(start)
+				p.hidden = !keyIsMine(patterns, p.key, bu.Spec.Group, l, email) || history.hidden(l.Window, now)
 			}
 			v.Limits = append(v.Limits, row)
 			reads = append(reads, p)

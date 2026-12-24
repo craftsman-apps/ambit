@@ -310,6 +310,7 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 	mux.HandleFunc("POST /api/server-requests/{name}/approve", decide(AppApproveRefused, c.approveRequest))
 	mux.HandleFunc("POST /api/server-requests/{name}/deny", decide(AppDenyRefused, c.denyRequest))
 	mux.HandleFunc("GET /api/me/access", read(c.myAccess))
+	mux.HandleFunc("GET /api/me/budget", read(c.myBudget))
 	mux.HandleFunc("GET /api/config", read(c.config))
 	mux.HandleFunc("GET /api/changes", read(c.changes))
 	mux.HandleFunc("GET /api/changes/{number}", read(c.change))
@@ -384,7 +385,6 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 	}
 	if c.Budgets != nil {
 		c.Budgets.register(mux, admin)
-		mux.HandleFunc("GET /api/me/budget", read(c.myBudget))
 	}
 	if c.Dependencies != nil {
 		c.Dependencies.register(mux, admin)

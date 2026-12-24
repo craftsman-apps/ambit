@@ -19,9 +19,12 @@ registry host is exactly a loopback host (localhost, 127.0.0.1, [::1]).
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
+import socket
+import ssl
 import sys
 import time
 import urllib.error
@@ -44,43 +47,40 @@ REF_RE = re.compile(
 )
 AUTH_RE = re.compile(r'Bearer realm="([^"]+)"(?:,service="([^"]*)")?(?:,scope="([^"]*)")?')
 TARGET_PLATFORMS = ("linux/amd64", "linux/arm64")
-NETWORK_ERROR_MARKERS = ("connection reset by peer", "read operation timed out")
+NETWORK_TRIES = 3
+# a closed or reset connection (http.client.RemoteDisconnected is a ConnectionResetError) and a time-out
+NETWORK_ERRORS = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError, socket.timeout,
+                  ssl.SSLEOFError, http.client.IncompleteRead)
 
 
 def is_transient_network_error(err):
-    """True only for the two transient network errors that are tried once more."""
-    pending = [err]
+    """True for a closed or reset connection, a time-out, HTTP 429 and HTTP 5xx, also wrapped in a URLError or as the
+    cause of another error. Every other error (401, 403, 404, a wrong digest) is False. The __context__ of an error is not
+    read: a token request runs inside the handling of the 401 that asked for it."""
     seen = set()
-    while pending:
-        current = pending.pop()
-        if current is None or id(current) in seen:
-            continue
-        seen.add(id(current))
-        text = str(current).lower()
-        if any(marker in text for marker in NETWORK_ERROR_MARKERS):
+    while isinstance(err, BaseException) and id(err) not in seen:
+        seen.add(id(err))
+        if isinstance(err, urllib.error.HTTPError):
+            return err.code == 429 or 500 <= err.code < 600
+        if isinstance(err, NETWORK_ERRORS):
             return True
-        if isinstance(current, BaseException):
-            pending.extend(
-                [
-                    getattr(current, "reason", None),
-                    getattr(current, "__cause__", None),
-                    getattr(current, "__context__", None),
-                ]
-            )
+        reason = getattr(err, "reason", None)
+        err = reason if isinstance(reason, BaseException) else err.__cause__
     return False
 
 
 def with_network_retry(func, *args):
-    """Run func once; on a transient network error, wait briefly and run it once more."""
-    try:
-        return func(*args)
-    except Exception as err:  # noqa: BLE001
-        if not is_transient_network_error(err):
-            raise
-        pause = float(os.environ.get("RETRY_PAUSE", "5"))
-        print(f"image-digest: transient network error ({err}); one more try in {pause:g} s", file=sys.stderr)
-        time.sleep(pause)
-        return func(*args)
+    """Run func up to NETWORK_TRIES times: again, after a short wait, only after a transient network error."""
+    for attempt in range(1, NETWORK_TRIES + 1):
+        try:
+            return func(*args)
+        except Exception as err:  # noqa: BLE001
+            if attempt == NETWORK_TRIES or not is_transient_network_error(err):
+                raise
+            pause = float(os.environ.get("RETRY_PAUSE", "5"))
+            print(f"image-digest: transient network error ({err}); try {attempt + 1} of {NETWORK_TRIES} in {pause:g} s",
+                  file=sys.stderr)
+            time.sleep(pause)
 
 
 def validate_reference(ref):

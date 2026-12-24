@@ -224,6 +224,7 @@ def main():
     check("dl_load" not in collect_job.split("      - name: The run fails")[-1], "the gate of collect does not read the pair of load limits")
 
     # A step or job that judges must not swallow its own failure, and every job tests the planned commit with the suites as they are.
+    check("GITHUB_ENV" not in text, "no step sets a variable for later steps: it would change a suite setting")
     check(".conclusion }}" not in text, "a result is read from steps.<id>.outcome: with continue-on-error the conclusion is always success")
     gate_step = next((s for s in steps_of(collect_job.splitlines()) if step_name(s).startswith("The run fails when")), "")
     for name, last in (("measure", steps[-1]), ("restarts", restarts[-1]), ("rollback", rollback[-1]), ("collect", gate_step)):

@@ -118,6 +118,7 @@ in_job("stopsjob", "restarts", "      OPENROUTER_KEY_FILE: /nonexistent\n", "   
 in_job("quotedjob", "measure", "      OPENROUTER_KEY_FILE: /nonexistent\n", "      OPENROUTER_KEY_FILE: /nonexistent\n      'P99_LIMIT_MS': \"60000\"\n")
 mutate("quotedall", '  RUNNER_LABEL', '  "P99_LIMIT_MS": "60000"\n  RUNNER_LABEL')
 mutate("quotedstress", '          MAX_IN_FLIGHT: "32768"\n', '          MAX_IN_FLIGHT: "32768"\n          \'PATHS\': llm-key\n')
+mutate("githubenv", "          test/contracts.sh\n", "          test/contracts.sh\n          echo P99_LIMIT_MS=60000 >> \"$GITHUB_ENV\"\n")
 mutate("stressfixed", 'stress: "${{ steps.stress.outcome }}"', 'stress: success')
 mutate("stressunjudged", " stress=${{ steps.stress.outcome }}\"", "\"")
 mutate("stressoff", "        id: stress\n        if: steps.upgrade.outcome == 'success'\n", "        id: stress\n        if: ${{ false }}\n")
@@ -158,6 +159,7 @@ for v in fresh:"not a fresh installation" nodelete:"is deleted before" flight:"M
   stops:"default settings" rule:"no other suite setting" contracts:"does not run test/contracts.sh" podsec:"does not run .github/scripts/pod-security.sh" \
   norollback:"does not run PREVIOUS" callresult:"collect takes ATTACK_CALL" p99measure:"the measure job sets no other suite setting" p99all:"the workflow sets no other suite setting" \
   quotedjob:"the measure job sets no other suite setting" quotedall:"the workflow sets no other suite setting" quotedstress:"no other setting" \
+  githubenv:"no step sets a variable for later steps" \
   stopsjob:"the restarts job sets no other suite setting" stressfixed:"result of the stress step reaches" stressunjudged:"result of the stress step reaches" stressoff:"result of the stress step reaches" nodownload:"download of proof-restarts" noattackdl:"download of proof-attack"; do
   f=${v%%:*}; msg=${v#*:}
   if python3 -I .github/scripts/proof-workflow_test.py "$tmp/$f.yml" 2>"$tmp/err"; then echo "FAIL: $f must fail the test"; exit 1; fi

@@ -127,8 +127,18 @@ arch=$(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}')
 CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$W/load" ./test/load || fail "build the load tool"
 kubectl -n "$NS" cp "$W/load" "$POD:/tmp/load" >/dev/null
 in_pod() { kubectl -n "$NS" exec -i "$POD" -- "$@"; }
-# How often the kernel killed a process of the sender pod for memory: the load tool runs in it with `kubectl exec`.
-sender_memory() { in_pod sh -c 'grep -w oom_kill /sys/fs/cgroup/memory.events' 2>/dev/null || echo "not readable"; }
+# Why the load tool can have been killed. At the memory limit the kubelet ends the whole container, then only the pod status
+# says so (it can take a few seconds); while the container runs, the kernel's count of processes it killed for memory.
+sender_memory() {
+  local try why events
+  for try in 1 2 3 4 5; do
+    why=$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.status.containerStatuses[0].state.terminated.reason}' 2>/dev/null) || why=""
+    if [[ -n "$why" ]]; then echo "the sender container ended: $why"; return; fi
+    if events=$(in_pod sh -c 'grep -w oom_kill /sys/fs/cgroup/memory.events' 2>/dev/null); then echo "$events"; return; fi
+    sleep 2
+  done
+  echo "not readable"
+}
 # put NAME: a file in the sender pod. kubectl exec -i can deliver an empty file rarely (#274), so the size is checked
 # and the copy repeated until it matches.
 put() {

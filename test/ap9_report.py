@@ -1757,6 +1757,8 @@ def parse_masking_ids_output(text):
 UPGRADE_PART_PATHS = {"gateway": ("llm-key", "mcp-mask"), "guard": ("mcp-mask",),
                       "collector": ("llm-key", "mcp-mask"), "console": ("console",),
                       "clickhouse": ("llm-key", "mcp-mask")}
+# These two run the image of the release, so every upgrade changes their pod template: an unchanged one was not upgraded.
+UPGRADE_MUST_CHANGE = ("guard", "console")
 UPGRADE_REQUEST_TIMEOUT_MS = 10000  # the load tool's -timeout in lib-ap9.sh
 
 
@@ -2307,6 +2309,7 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
             old, new = (t.get(part) for t in templates)
             # A part with a changed pod template must restart; with the same template it must not. None: not known.
             changed = pr["pod_template_changed"] = old != new if old and new else None
+            was, now = ({(p["pod_uid"], p["container_starts"]) for p in pr[w]} for w in ("before", "after"))
             if missing_at:
                 pr["measured"] = False
                 problems.append(f"not measured: part {part} was not found {' and '.join(missing_at)} the upgrade")
@@ -2316,9 +2319,19 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
             elif changed and not pr["restarted"]:
                 pr["measured"] = False
                 problems.append(f"not measured: part {part} did not restart in this upgrade, although its pod template changed")
+            elif not changed and part in UPGRADE_MUST_CHANGE:
+                pr["measured"] = False
+                problems.append(f"not measured: part {part}: its pod template did not change, so it still runs the previous release")
+            elif not changed and was != now and (was <= now or now <= was):  # pods added or removed, none replaced
+                pr["measured"], pr["restarted"], pr["status"] = False, False, "not restarted in this upgrade"
+                problems.append(f"not measured: part {part} had {len(was)} pod(s) before the upgrade and {len(now)} after it, "
+                                "although its pod template did not change")
             elif not changed and pr["restarted"]:
                 pr["measured"] = False
                 problems.append(f"not measured: part {part} restarted, although its pod template did not change")
+            elif not all(r["ready"] for r in after_p[part]):  # a first crash at this moment keeps the old start time
+                pr["measured"] = False
+                problems.append(f"not measured: part {part} was not ready when it was read after the upgrade")
             elif not pr["restarted"]:
                 pr["status"] = "not restarted: its pod template did not change"
             if pr["restarted"]:

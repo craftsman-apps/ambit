@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 
@@ -108,6 +109,63 @@ for status in (400, 403, 404):
 body, tries = fetched(401, 200)
 check(body != b"ok" and tries == 1, f"401 without a token realm is not tried again ({tries} requests)")
 flaky.shutdown()
+
+
+class Stubborn(http.server.BaseHTTPRequestHandler):
+    """"/v2/refuse/..." asks for a token and refuses it too; "/v2/drip/..." sends one byte at a time and never ends."""
+
+    requests: list = []
+
+    def do_GET(self):  # noqa: N802
+        self.requests.append(self.path.split("?")[0])
+        if self.path.startswith("/token"):
+            body = b'{"token":"x"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path.startswith("/v2/refuse/"):
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", f'Bearer realm="http://127.0.0.1:{self.server.server_port}/token"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self.send_response(200)
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            try:
+                while True:
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.2)
+            except OSError:
+                pass
+
+    def log_message(self, *args):
+        pass
+
+
+stubborn = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stubborn)
+stubborn.daemon_threads = True
+threading.Thread(target=stubborn.serve_forever, daemon=True).start()
+body, _ = None, None
+try:
+    mod.with_network_retry(mod._fetch, f"127.0.0.1:{stubborn.server_port}", "refuse", "manifests/x")
+    said = "no error"
+except Exception as err:  # noqa: BLE001
+    said = str(err)
+check("refused the token" in said and Stubborn.requests == ["/v2/refuse/manifests/x", "/token", "/v2/refuse/manifests/x"],
+      f"a 401 with the token too fails after one token request: {said[:200]} {len(Stubborn.requests)} requests")
+for args in ([f"127.0.0.1:{stubborn.server_port}/drip:1"], ["--platforms", f"127.0.0.1:{stubborn.server_port}/drip@sha256:" + "a" * 64]):
+    try:
+        p = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, timeout=20,
+                           env=dict(os.environ, IMAGE_DIGEST_TIMEOUT="1"))
+        got = (p.returncode, p.stdout, p.stderr)
+    except subprocess.TimeoutExpired:
+        got = (None, "", "still running after 20 s")
+    check(got[0] == 1 and got[1] == "" and "no result within 1 s" in got[2],
+          f"the total time limit fails the run and prints no result ({args[0][:2]}): {got}")
+stubborn.shutdown()
 
 check(mod.is_transient_network_error(TimeoutError("timed out")), "a time-out is transient")
 check(mod.is_transient_network_error(urllib.error.URLError(socket.timeout("timed out"))), "a URLError that wraps a time-out is transient")

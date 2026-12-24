@@ -59,7 +59,9 @@
 # lost_by_part,not_restarted,parts,mcp_sessions,lost_records_list,skipped_limit,audit_gap_records,audit_gap_ok,store_away_gap_records}.
 # parts records before/after pod UID and container start, stop/ready times and before/during/after calls for
 # gateway, guard, collector, console and clickhouse. A part whose pod template changed must restart, and a part whose
-# template did not change must not (it passes and is listed in not_restarted); a template that was not read fails. Guard matches per ambit.call_id (cut calls are listed
+# template did not change must not (it passes and is listed in not_restarted); a template that was not read fails. The
+# guard and the console run the release's image: their templates must change. Every part must be ready when it is read
+# after the upgrade. Guard matches per ambit.call_id (cut calls are listed
 # as not verified). A console record belongs to the request whose time span contains it, after the clock difference
 # measured once against ClickHouse; only a 401 requires one. Each lost record lists part/path/time/restarted part; a failed upgrade still writes the
 # counts with measured=false. The upgrade audit runs the restart suite's

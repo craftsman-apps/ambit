@@ -23,6 +23,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import socket
 import ssl
 import sys
@@ -48,6 +49,8 @@ REF_RE = re.compile(
 AUTH_RE = re.compile(r'Bearer realm="([^"]+)"(?:,service="([^"]*)")?(?:,scope="([^"]*)")?')
 TARGET_PLATFORMS = ("linux/amd64", "linux/arm64")
 NETWORK_TRIES = 3
+# seconds for one run in all: the 60 s of a request is for each socket operation, so an answer of one byte at a time never ends
+TOTAL_TIMEOUT = 600
 # a closed or reset connection (http.client.RemoteDisconnected is a ConnectionResetError) and a time-out
 NETWORK_ERRORS = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError, socket.timeout,
                   ssl.SSLEOFError, http.client.IncompleteRead)
@@ -158,6 +161,8 @@ def _fetch(registry, repo, path, accept=ACCEPT):
                 except Exception:  # noqa: BLE001
                     pass
                 raise ValueError(f"GET {target}: HTTP {err.code} {err.reason}: {detail}") from err
+            if token:  # one attempt with a token is enough: asking for another one would repeat without end
+                raise ValueError(f"registry {registry} refused the token it gave for {target}") from err
             header = err.headers.get("WWW-Authenticate", "")
             match = AUTH_RE.search(header)
             if not match:
@@ -348,5 +353,12 @@ def main(argv):
     return 0
 
 
+def out_of_time(*_):
+    # SystemExit is not an Exception: no retry and no error handler above catches it
+    raise SystemExit(f"image-digest: no result within {os.environ.get('IMAGE_DIGEST_TIMEOUT', TOTAL_TIMEOUT)} s")
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGALRM, out_of_time)
+    signal.setitimer(signal.ITIMER_REAL, float(os.environ.get("IMAGE_DIGEST_TIMEOUT", TOTAL_TIMEOUT)))
     sys.exit(main(sys.argv))

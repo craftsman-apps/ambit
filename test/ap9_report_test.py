@@ -1039,7 +1039,7 @@ def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", co
                        allow_duplicates="1", session_times=None, restarts=None, skipped=0, mcp_sessions=None,
                        per_path=3, mcp_completed=None, llm_completed=None, not_measured=None, claim_failed="",
                        ok=None, clock=(0, 100), parts_missing=(), changed=("guard", "collector", "console"),
-                       templates_missing=()):
+                       templates_missing=(), not_ready_after=(), more_pods_after=()):
     """Build the raw files of one upgrade audit and run ap9_report.py upgrade-audit. Six requests by default
     (3 llm-key h16(1-3), 3 mcp-mask h16(4-6)), all matched and stored once, one masking record per successful MCP
     call. guard, collector and console restart (stop +2 s, ready +5 s) with calls before, during and after; the
@@ -1117,7 +1117,9 @@ def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", co
             r = restarts.get(part)
             f.write(part_row(part, (r["ready_ms"] if r else base_ms + 5000), (uid + "-new") if r else (uid + "-old"),
                              "2026-12-23T10:00:02Z" if r else "2026-12-23T09:00:00Z",
-                             ready=0 if r and r.get("never_ready") else 1))
+                             ready=0 if part in not_ready_after or (r and r.get("never_ready")) else 1))
+            if part in more_pods_after:
+                f.write(part_row(part, base_ms + 5000, uid + "-second", "2026-12-23T09:00:00Z"))
     with open(samples_f, "w", encoding="utf-8") as f:
         for part, uid in parts.items():
             r = restarts.get(part)
@@ -1362,12 +1364,32 @@ def test_upgrade_audit(tmp):
     check(d["pass"] is True and d["not_restarted"] == ["gateway", "clickhouse"]
           and d["parts"]["gateway"]["pod_template_changed"] is False and d["parts"]["guard"]["pod_template_changed"] is True,
           f"parts that did not restart are named: {d['reason']} {d.get('not_restarted')}")
-    for part in ("guard", "collector", "console"):
+    for part in ("collector",):
         d, _, _ = upgrade_audit_case(tmp, "ua-unchanged-" + part, restarts={part: False},
                                      changed=tuple(p for p in ("guard", "collector", "console") if p != part))
         check(d["pass"] is True and part in d["not_restarted"] and d["parts"][part]["measured"] is True
               and d["parts"][part]["status"] == "not restarted: its pod template did not change",
               f"{part} with an unchanged template and no restart passes: {d['reason']} {d['parts'][part].get('status')}")
+    # The guard and the console run the image of the release: an unchanged template means the old release still runs.
+    for part in ("guard", "console"):
+        d, _, _ = upgrade_audit_case(tmp, "ua-not-upgraded-" + part, restarts={part: False},
+                                     changed=tuple(p for p in ("guard", "collector", "console") if p != part))
+        check(d["pass"] is False and d["parts"][part]["measured"] is False
+              and f"not measured: part {part}: its pod template did not change, so it still runs the previous release" in d["reason"],
+              f"{part} runs the image of the release: an unchanged template fails: {d['reason']}")
+    # A part that is not ready at the second snapshot: a first crash exactly then keeps the old start time.
+    for part in ("gateway", "collector"):
+        d, _, _ = upgrade_audit_case(tmp, "ua-notready-" + part, restarts={"collector": False}, changed=("guard", "console"),
+                                     not_ready_after=(part,))
+        check(d["pass"] is False and d["parts"][part]["measured"] is False
+              and f"not measured: part {part} was not ready when it was read after the upgrade" in d["reason"],
+              f"{part} not ready after the upgrade fails: {d['reason']}")
+    # Another number of pods with the same template is not a restart, and the text must not say so.
+    d, _, _ = upgrade_audit_case(tmp, "ua-replicas", restarts={"collector": False}, changed=("guard", "console"),
+                                 more_pods_after=("collector",))
+    check(d["pass"] is False and d["parts"]["collector"]["measured"] is False
+          and "not measured: part collector had 1 pod(s) before the upgrade and 2 after it, although its pod template did not change" in d["reason"]
+          and "collector restarted" not in d["reason"], f"a changed number of pods fails and says so: {d['reason']}")
     for part in every:
         d, _, _ = upgrade_audit_case(tmp, "ua-norestart-" + part, restarts={part: False},
                                      changed=every if part in ("gateway", "clickhouse") else ("guard", "collector", "console"))
@@ -1617,7 +1639,7 @@ def test_stress_sender(tmp):
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stress.sh"), encoding="utf-8") as f:
         text = f.read()
     command = re.search(r'^kubectl -n "\$NS" run "\$POD" (?:.*\\\n)*.*$', text, re.M)
-    function = re.search(r"^sender_memory\(\) \{.*\}$", text, re.M)
+    function = re.search(r"^sender_memory\(\) \{.*?^\}$", text, re.M | re.S)
     check(command is not None and function is not None, "stress.sh runs the sender pod and has sender_memory")
     if not (command and function):
         return
@@ -1629,9 +1651,14 @@ def test_stress_sender(tmp):
           and container.get("resources") == {"requests": {"memory": "64Mi"}, "limits": {"memory": "4Gi"}},
           f"the sender has its own memory request and limit: {args}")
     check(args[-3:] == ["--", "sleep", "86400"], f"the sender still sleeps: {args[-3:]}")
-    for stub, want in (('echo "oom_kill 2"', "oom_kill 2"), ("return 1", "not readable")):
-        got = subprocess.run(["bash", "-c", f"in_pod() {{ {stub}; }}\n{function.group(0)}\nsender_memory"], capture_output=True, text=True).stdout.strip()
-        check(got == want, f"sender_memory with {stub}: {got!r}")
+    # (the reason in the pod status, the command in the pod): the kubelet ends the whole container at the limit, and then
+    # only the status knows why.
+    for reason, stub, want in (("", 'echo "oom_kill 2"', "oom_kill 2"), ("OOMKilled", "return 1", "the sender container ended: OOMKilled"),
+                               ("", "return 1", "not readable")):
+        script = (f"set -euo pipefail; NS=n POD=p; sleep() {{ :; }}; kubectl() {{ printf '%s' '{reason}'; }}\n"
+                  f"in_pod() {{ {stub}; }}\n{function.group(0)}\nsender_memory")
+        got = subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout.strip()
+        check(got == want, f"sender_memory with status {reason!r} and {stub}: {got!r}")
     check(text.count("(sender memory events: $(sender_memory))") == 2, "both load steps report the sender's out-of-memory count when they fail")
 
 
@@ -2137,6 +2164,11 @@ def test_upgrade_templates(tmp):
     check(lines(outside)[0][2] == base["console"], "a change outside the pod template does not change the hash")
     image = [workload("Deployment", "ambit-console", {"app.kubernetes.io/name": "ambit-console"}, image="a:2")]
     check(lines(image)[0][2] != base["console"], "another image changes the hash")
+    for what, change in (("an environment variable", lambda tpl: tpl["spec"]["containers"][0].update(env=[{"name": "A", "value": "1"}])),
+                         ("a checksum annotation", lambda tpl: tpl["metadata"].update(annotations={"checksum/config": "abc"}))):
+        other = workload("Deployment", "ambit-console", {"app.kubernetes.io/name": "ambit-console"})
+        change(other["spec"]["template"])
+        check(lines([other])[0][2] != base["console"], what + " changes the hash")
     reordered = json.loads(json.dumps(outside[0], sort_keys=True))
     reordered["spec"]["template"] = dict(reversed(list(reordered["spec"]["template"].items())))
     check(lines([reordered])[0][2] == base["console"], "the order of the keys does not change the hash")

@@ -295,7 +295,7 @@ export default function ProvenOverview({data}: {data: OverviewData}): ReactNode 
             </dl>
           </div>
         ) : <p className="tfoot">Where it was measured is not known: runner.json of the report is missing.</p>}
-        <p className="tfoot">Numbers from a shared cloud machine vary from run to run. Use them to compare reports that were measured the same way, not as a promise for your cluster. Method: <Link to="/docs/performance">Performance</Link>.</p>
+        <p className="tfoot">Numbers from a shared cloud machine vary from run to run. Use them to compare reports that were measured the same way, not as a promise for your cluster. The machine shown here is the one of the speed numbers; the restart and rollback results can come from another GitHub-hosted machine. Method: <Link to="/docs/performance">Performance</Link>.</p>
 
         <h3 className="mh">Time Ambit adds <small>milliseconds, lower is better{report.comparison?.previous ? `; v${report.comparison.previous} measured in the same job` : ''}</small></h3>
         <Box label="Time Ambit adds" head={['Call', 'Requests per second', 'Median', '95th percentile', '99th percentile', ...(report.comparison?.previous ? [`Median in v${report.comparison.previous}`] : [])]} rows={added.map((r) => [

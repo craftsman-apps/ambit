@@ -122,7 +122,7 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 **What you do:** nothing, and no value you set changes. The bundled ClickHouse moves from 26.3.83.10 to 26.3.84.3, a newer patch on the same 26.3 LTS line, pinned by its digest.
 
 - Only an install that runs the bundled ClickHouse (`evidence.enabled: true`, the default from 0.9.0, and no `evidence.clickhouse.external`) is affected. With your own ClickHouse (`evidence.clickhouse.external.host`), nothing changes.
-- The bundled ClickHouse pod restarts once. Audit records that are sent while ClickHouse is away wait in the collector and are written after it is back; a record made during the restart can be lost ([Audit](audit.md)). The ClickHouse volume and its tables stay as they are: no schema change and no data migration.
+- The bundled ClickHouse pod restarts once. Audit records that are sent while ClickHouse is away wait in the collector and are written after it is back. They are lost only when a collector stops in that time, or up to about 45 seconds after; Audit then shows the time in which records can be missing ([Audit](audit.md)). The ClickHouse volume and its tables stay as they are: no schema change and no data migration.
 - With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the image tag of the old release, so ClickHouse would stay on 26.3.83.10. If you copy images to your own registry, copy the new digest from `charts/ambit/values.yaml`.
 - **Rollback.** `helm rollback` to 0.10.0 works and restarts ClickHouse with the 26.3.83.10 image; the data volume and schema are compatible in both directions.
 

@@ -70,6 +70,8 @@ type BudgetLimit struct {
 	Users        []LimitUse `json:"users,omitempty"`
 	ResetsAt     time.Time  `json:"resetsAt"`
 	CountedSince *time.Time `json:"countedSince,omitempty"` // the store has counted only since then, after the window began
+	// Unknown: two enforced limits can write the same counter key, so the use of this limit is not known (never 0).
+	Unknown bool `json:"unknown,omitempty"`
 }
 
 type BudgetView struct {
@@ -265,7 +267,8 @@ func placesOf(s v1.BudgetSpec) int {
 }
 
 // limitsOf lists the limits of a Budget for the page, with what c holds of them. c is nil when the store did not answer.
-func limitsOf(s v1.BudgetSpec, c counters, since, now time.Time) (out []BudgetLimit, ok bool) {
+// unknown holds the limits whose counter key two enforced limits can write: their use is not known, not 0.
+func limitsOf(s v1.BudgetSpec, c counters, since, now time.Time, unknown map[limitID]bool) (out []BudgetLimit, ok bool) {
 	ok = true
 	out = []BudgetLimit{}
 	for _, l := range limitlist.Compile([]v1.Budget{{Spec: s}})[s.Group] {
@@ -274,7 +277,8 @@ func limitsOf(s v1.BudgetSpec, c counters, since, now time.Time) (out []BudgetLi
 			continue
 		}
 		start := limitlist.WindowStart(l.Window, now)
-		bl := BudgetLimit{Window: l.Window, Kind: l.What, Per: "group", Limit: limit, ResetsAt: windowEnd(l.Window, start)}
+		bl := BudgetLimit{Window: l.Window, Kind: l.What, Per: "group", Limit: limit, ResetsAt: windowEnd(l.Window, start),
+			Unknown: unknown[limitIDOf(s.Group, l)]}
 		if l.Scope == "user" {
 			bl.Per = "person"
 		}
@@ -282,7 +286,7 @@ func limitsOf(s v1.BudgetSpec, c counters, since, now time.Time) (out []BudgetLi
 			bl.CountedSince = &since
 		}
 		out = append(out, bl)
-		if c == nil {
+		if c == nil || (bl.Unknown && l.Scope == "group") {
 			continue
 		}
 		total, users, read := c.of(l, s.Group, now)
@@ -333,8 +337,13 @@ func (b *Budgets) views(ctx context.Context) ([]BudgetView, error) {
 	if err != nil {
 		slog.Warn("budget counts not read", "err", err)
 	}
+	effectiveBudgets := limitlist.EffectiveBudgets(l.Items)
+	var owned assignedCounters
+	if c != nil {
+		owned = assignCounters(c, effectiveBudgets, now)
+	}
 	effective := map[string]bool{}
-	for _, bu := range limitlist.EffectiveBudgets(l.Items) {
+	for _, bu := range effectiveBudgets {
 		effective[bu.Name] = true
 	}
 	for _, bu := range l.Items {
@@ -351,9 +360,16 @@ func (b *Budgets) views(ctx context.Context) ([]BudgetView, error) {
 		if effective[bu.Name] {
 			v.Places = placesOf(s)
 		}
+		var gc counters
+		if c != nil {
+			gc = owned.byGroup[s.Group]
+			if gc == nil {
+				gc = counters{}
+			}
+		}
 		var ok bool
-		v.Limits, ok = limitsOf(s, c, since, now)
-		v.CountsMissing = !ok || c == nil || !c.today(&v, now)
+		v.Limits, ok = limitsOf(s, gc, since, now, owned.unknown)
+		v.CountsMissing = !ok || c == nil || !gc.today(&v, now)
 		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Group < out[j].Group })

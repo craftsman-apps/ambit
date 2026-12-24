@@ -296,47 +296,47 @@ For every release, `.github/workflows/release.yml` calls the reusable workflow `
 | The console image | A cosign signature and a build-provenance attestation of the image index digest. | `cosign verify` or `gh attestation verify` (below) |
 | The Helm charts `ambit` and `ambit-crds` | A cosign signature and a build-provenance attestation of each chart's digest in the registry. | `cosign verify` or `gh attestation verify` (below) |
 
-The identity in every check is the same. The issuer is `https://token.actions.githubusercontent.com`. The identity is `https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v<version>`, for example `...@refs/tags/v0.9.0`. The `cosign` commands also check the source repository (`--certificate-github-workflow-repository craftsman-apps/ambit`) and that a tag push made the build (`--certificate-github-workflow-trigger push`). The `gh attestation verify` commands check the repository and the tag (`--repo` and `--source-ref`).
+The identity in every check is the same. The issuer is `https://token.actions.githubusercontent.com`. The identity is `https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v<version>`, for example `...@refs/tags/v0.10.0`. The `cosign` commands also check the source repository (`--certificate-github-workflow-repository craftsman-apps/ambit`) and that a tag push made the build (`--certificate-github-workflow-trigger push`). The `gh attestation verify` commands check the repository and the tag (`--repo` and `--source-ref`).
 
 **A CLI file or another file of the release page** (you need the [GitHub CLI](https://cli.github.com/)). The first command asks GitHub for the attestation. The second checks the `.sigstore.json` file from the release page instead:
 
 ```sh
 gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit \
   --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml \
-  --source-ref refs/tags/v0.9.0
+  --source-ref refs/tags/v0.10.0
 
 gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit \
   --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml \
-  --source-ref refs/tags/v0.9.0 \
+  --source-ref refs/tags/v0.10.0 \
   --bundle ambit_linux_amd64.tar.gz.sigstore.json
 ```
 
 **The console image** (cosign 3 or newer, or the GitHub CLI):
 
 ```sh
-cosign verify ghcr.io/craftsman-apps/ambit-console:0.9.0 \
-  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.9.0 \
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.10.0 \
+  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.10.0 \
   --certificate-github-workflow-repository craftsman-apps/ambit \
   --certificate-github-workflow-trigger push \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
-gh attestation verify oci://ghcr.io/craftsman-apps/ambit-console:0.9.0 --repo craftsman-apps/ambit \
+gh attestation verify oci://ghcr.io/craftsman-apps/ambit-console:0.10.0 --repo craftsman-apps/ambit \
   --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml \
-  --source-ref refs/tags/v0.9.0
+  --source-ref refs/tags/v0.10.0
 ```
 
 **A Helm chart** (the same two commands; use `charts/ambit-crds` for the CRDs chart):
 
 ```sh
-cosign verify ghcr.io/craftsman-apps/charts/ambit:0.9.0 \
-  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.9.0 \
+cosign verify ghcr.io/craftsman-apps/charts/ambit:0.10.0 \
+  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.10.0 \
   --certificate-github-workflow-repository craftsman-apps/ambit \
   --certificate-github-workflow-trigger push \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
-gh attestation verify oci://ghcr.io/craftsman-apps/charts/ambit:0.9.0 --repo craftsman-apps/ambit \
+gh attestation verify oci://ghcr.io/craftsman-apps/charts/ambit:0.10.0 --repo craftsman-apps/ambit \
   --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml \
-  --source-ref refs/tags/v0.9.0
+  --source-ref refs/tags/v0.10.0
 ```
 
 Each command fails for a file, image or chart that was not built by this workflow in `craftsman-apps/ambit` on that tag. The release workflow runs the same checks before it publishes the GitHub release (job `supply-chain-check`; see the [release checklist](https://github.com/craftsman-apps/ambit/blob/main/docs/maintainers/release-checklist.md)), by digest, and checks that the public tag points to the same digest.
@@ -346,8 +346,8 @@ Each command fails for a file, image or chart that was not built by this workflo
 The image also carries an **SBOM** (software bill of materials, in SPDX format) and BuildKit **build provenance** (`mode=max`) in the registry. You can read them:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.9.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.9.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.10.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.10.0 --format '{{ json .Provenance }}'
 ```
 
 From 0.7.1 the release page also has an SPDX SBOM file for every CLI archive and for each image platform. More commands to verify a download, with the checksum check, are in [Verify a download](install.md#verify-a-download).

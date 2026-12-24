@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Test the order of the measure job of release-proof.yml (package BF: a fair comparison of two releases).
+"""Test the shape of release-proof.yml: a fair comparison of two releases (package BF), in three jobs at the same time.
 
 The previous release and the candidate are measured on ONE cluster, one right after the other, with the same bench and the
 same settle step (test/bench.sh SETTLE: every pod Ready, then a fixed wait). Before, the previous release ran first on a fresh
 cluster and the candidate second, on another cluster, after the upgrade and test/contracts.sh; the candidate looked slower
 because of that order (the direct baselines, which do not pass Ambit, were 2.4 to 4 times slower at the 99th percentile too).
 This test checks:
-  - the step order: install previous -> bench previous -> ambit upgrade -> bench candidate -> the other candidate suites;
-  - one kind cluster for all of it, a second one for the rollback suite only, and the previous release is installed once;
-  - nothing runs between the two benches except `ambit upgrade`;
-  - both benches get the same RATES, RUNS, DURATION, WARMUP and SETTLE, from the same env values of the workflow, and only the
-    previous one keeps the previous chart (AMBIT_CHART, AMBIT_EXTRA_VALUES);
-  - the preset gate (#961) is a step of the plan job, after proof-plan.sh, with no secret, skipped in a measure-only run, and a failed
-    gate fails the step; the measure job and the attack jobs wait for the plan job, so no cluster starts after a failed gate;
+  - the job measure: install previous -> bench previous -> ambit upgrade -> bench candidate -> Pod Security, fixtures,
+    contracts, on one cluster; the previous release is installed once; nothing runs between the two benches except
+    `ambit upgrade`; both benches get the same RATES, RUNS, DURATION, WARMUP and SETTLE, from the same env values of the
+    workflow, and only the previous one keeps the previous chart (AMBIT_CHART, AMBIT_EXTRA_VALUES);
+  - the job restarts: its own cluster, the previous release, `ambit upgrade`, then test/restarts.sh;
+  - the job rollback: test/rollback.sh on its own cluster, deleted before the load limit of the candidate (upgraded) and of
+    the previous release, each on its own cluster, with the same settings; only the candidate's result is stress.json;
+  - each of the three jobs uploads its results before the step that fails it, and collect takes all three;
+  - the preset gate (#961) is a step of the plan job, after proof-plan.sh, with no secret, skipped in a measure-only run, and a
+    failed gate fails the step; the three jobs and the attack jobs wait for the plan job, so no cluster starts after a failed gate;
   - measure_only is a dispatch input that is off by default, names the run differently, and skips the attack jobs.
 """
 
@@ -77,15 +80,14 @@ def main():
             problems.append(message)
 
     lines = text.splitlines()
-    measure = block(text, "  measure:", "  # ci.yml on the release candidate through workflow_call (design/ap5.md section 4.4, decided A): every e2e part, workload-accounts and")
+    measure = block(text, "  measure:", "  restarts:")
     steps = steps_of(measure[measure.index("    steps:") + 1:])
     names = [step_name(s) for s in steps]
     ids = [step_id(s) for s in steps]
     by_id = {i: s for i, s in zip(ids, steps) if i}
     pos = {i: n for n, i in enumerate(ids) if i}
 
-    order = ["cluster1", "install_previous", "bench_previous", "upgrade", "bench_candidate", "podsec", "fixtures", "contracts",
-             "stress", "restarts", "cluster2", "rollback"]
+    order = ["cluster1", "install_previous", "bench_previous", "upgrade", "bench_candidate", "podsec", "fixtures", "contracts"]
     for i in order:
         check(i in pos, f"the measure job has no step with id {i}")
     if all(i in pos for i in order):
@@ -109,27 +111,79 @@ def main():
         check("secrets." not in gate and "KEY" not in gate and "TOKEN" not in gate, "the gate step gets no secret")
     plan_text = "\n".join(block(text, "  plan:", "  measure:"))
     check("go-version-file: go.mod" in plan_text and plan_text.count("if: ${{ !inputs.measure_only }}") == 2, "setup-go and the gate are both skipped in a measure-only run")
-    check(len(re.findall(r"^    needs: plan$", text, re.M)) >= 2 and "    needs: [plan, measure, attack-tests]" in text,
-          "measure and the attack jobs wait for the plan job, so a failed gate stops them before any cluster starts")
+    check(len(re.findall(r"^    needs: plan$", text, re.M)) == 4 and "    needs: [plan, measure, attack-tests]\n" in text,
+          "measure, restarts, rollback and attack-tests wait for the plan job only (a failed gate stops them), and attack-join does not wait for restarts or rollback")
     check("fetch-depth: 0" in plan_text, "the plan job checks out the full history (the gate refuses a shallow clone)")
     check(re.search(r"^\s*status=\$\?$", gate, re.M) is not None, "the gate step keeps the exit status of the gate")
-    for job in ("measure", "attack-tests"):
+    for job in ("measure", "restarts", "rollback", "attack-tests"):
         jt = "\n".join(block(text, f"  {job}:", None))[:600]
         check(re.search(r"^    if: .*(cancelled|always|failure)", jt.split("    steps:")[0], re.M) is None, f"{job} has no always() or !cancelled() condition: a failed gate stops it")
     check("needs.plan.result == 'success'" in "\n".join(block(text, "  attack-join:", "  collect:")), "attack-join (which runs after failures) still needs a successful plan job")
     check("continue-on-error" not in plan_text, "no step of the plan job may continue on error")
 
-    # clusters
-    creates = len(re.findall(r"proof-cluster\.sh create", "\n".join(steps)))
-    deletes = len(re.findall(r"proof-cluster\.sh delete", "\n".join(steps)))
-    check(creates == 2 and deletes == 2, f"want 2 kind clusters (the benches and the suites; the rollback), found {creates} created and {deletes} deleted")
-    check(len(re.findall(r"proof-previous\.sh install", "\n".join(steps))) == 1,
+    # clusters and jobs
+    def job(name, end):
+        lines_ = block(text, f"  {name}:", end)
+        steps_ = steps_of(lines_[lines_.index("    steps:") + 1:])
+        return steps_, {step_id(s): n for n, s in enumerate(steps_) if step_id(s)}, "\n".join(lines_)
+
+    def in_order(name, position, want):
+        missing = [i for i in want if i not in position]
+        check(not missing, f"the {name} job has no step with id {', '.join(missing)}")
+        if not missing:
+            check([position[i] for i in want] == sorted(position[i] for i in want), f"the {name} job: the steps are not in this order: " + " -> ".join(want))
+
+    def count(steps_, pattern):
+        return len(re.findall(pattern, "\n".join(steps_)))
+
+    check(count(steps, r"proof-cluster\.sh create") == 1 and count(steps, r"proof-cluster\.sh delete") == 1, "the measure job has one kind cluster")
+    check(count(steps, r"proof-previous\.sh install") == 1,
           "the previous release is installed once (proof-previous.sh install): the candidate is reached by `ambit upgrade` on the same cluster")
-    check("install_previous2" not in text and "cluster3" not in text, "the second install of the previous release and the third cluster are gone")
-    if "cluster2" in pos and "cluster1" in pos:
-        for i in ("install_previous", "bench_previous", "upgrade", "bench_candidate", "contracts", "stress", "restarts"):
-            check(i in pos and pos[i] < pos["cluster2"], f"{i} runs on the first cluster, before the rollback cluster")
-        check(pos["rollback"] > pos["cluster2"], "the rollback suite runs after its own cluster is created")
+    check(count(steps, r"test/(stress|restarts|rollback)\.sh\n") == 0 and not any(f"run: test/{s}.sh" in "\n".join(steps) for s in ("stress", "restarts", "rollback")),
+          "the measure job runs no stress, restarts or rollback suite: the stress suite kills the gateway and must not be near the benches")
+    check("run: .github/scripts/proof-upgrade.sh" in by_id.get("upgrade", ""), "the measure job upgrades with proof-upgrade.sh (ambit upgrade)")
+
+    restarts, rpos, _ = job("restarts", "  rollback:")
+    in_order("restarts", rpos, ["cluster", "install_previous", "upgrade", "restarts"])
+    if "upgrade" in rpos:
+        check("run: .github/scripts/proof-upgrade.sh" in restarts[rpos["upgrade"]], "restarts.sh runs on an upgraded candidate (proof-upgrade.sh), not a fresh installation")
+    if "restarts" in rpos:
+        r = restarts[rpos["restarts"]]
+        check("run: test/restarts.sh" in r and "timeout-minutes: 90" in r, "the restarts step runs test/restarts.sh with a 90 minute limit")
+    check(count(restarts, r"proof-cluster\.sh create") == 1 and count(restarts, r"proof-previous\.sh install") == 1, "the restarts job has one cluster and one previous release")
+
+    rollback, bpos, bjob = job("rollback", "  # ci.yml on the release candidate through workflow_call (design/ap5.md section 4.4, decided A): every e2e part, workload-accounts and")
+    order_b = ["cluster_rollback", "rollback", "cluster_candidate", "upgrade", "stress", "cluster_previous", "install_previous", "stress_previous"]
+    in_order("rollback", bpos, order_b)
+    check(count(rollback, r"proof-cluster\.sh create") == 3 and count(rollback, r"proof-cluster\.sh delete") == 3, "the rollback job has three clusters, each deleted")
+    if all(i in bpos for i in order_b):
+        for first, second in (("rollback", "cluster_candidate"), ("stress", "cluster_previous")):
+            check(count(rollback[bpos[first]:bpos[second]], r"proof-cluster\.sh delete") == 1, f"the cluster of {first} is deleted before {second}")
+        cand_env, prev_env = env_of(rollback[bpos["stress"]]), env_of(rollback[bpos["stress_previous"]])
+        check(set(cand_env) == {"OUT"} and set(prev_env) == {"OUT", "AMBIT_CHART"},
+              f"both load limits run with the same settings (the job's env): candidate {sorted(cand_env)}, previous {sorted(prev_env)}")
+        check("/ambit-proven/suites\" }" in rollback[bpos["stress"]] and "runner.temp" in prev_env.get("OUT", "")
+              and '> "$PROOF/suites/stress-previous.json"' in rollback[bpos["stress_previous"]],
+              "the candidate's result is suites/stress.json; the previous release's is suites/stress-previous.json")
+        check("proof-upgrade.sh" in rollback[bpos["upgrade"]], "the candidate's load limit is measured on an upgraded candidate")
+    check(re.search(r'^      MAX_IN_FLIGHT: "32768"$', bjob, re.M) is not None, "MAX_IN_FLIGHT is set once, for both load limits")
+
+    # each job: the upload, then the step that fails the job
+    for name, steps_, artifact, fails in (("measure", steps, "proof-measure", "The job fails when a suite of it failed"),
+                                          ("restarts", restarts, "proof-restarts", "The job fails without a restarts verdict of pass=true"),
+                                          ("rollback", rollback, "proof-rollback", "The job fails without a verdict of pass=true for rollback and stress")):
+        upload = next((n for n, s in enumerate(steps_) if f"name: {artifact}\n" in s + "\n" and "upload-artifact" in s), -1)
+        check(upload != -1 and upload == len(steps_) - 2 and step_name(steps_[-1]) == fails and "if: ${{ !cancelled() }}" in steps_[-1],
+              f"the {name} job uploads {artifact} and then has the step `{fails}`")
+    collect_job = "\n".join(block(text, "  collect:", None))
+    check("needs: [plan, measure, restarts, rollback, attack-tests, attack-join]" in collect_job
+          and "if: ${{ !cancelled() && needs.plan.result == 'success' }}\n" in collect_job,
+          "collect waits for all jobs and runs also after a failed or skipped one")
+    for artifact in ("proof-measure", "proof-restarts", "proof-rollback"):
+        check(f"with: {{ name: {artifact}, path: ambit-proven }}" in collect_job, f"collect downloads {artifact} into ambit-proven")
+    for key, value in (("M_STRESS", "needs.rollback.outputs.stress"), ("M_RESTARTS", "needs.restarts.outputs.restarts"), ("M_ROLLBACK", "needs.rollback.outputs.rollback"),
+                       ("MEASURE", "needs.measure.result"), ("RESTARTS", "needs.restarts.result"), ("ROLLBACK", "needs.rollback.result")):
+        check(f"{key}: ${{{{ {value} }}}}\n" in collect_job, f"collect takes {key} from {value}")
 
     # the same bench for both releases
     prev, cand = env_of(by_id.get("bench_previous", "")), env_of(by_id.get("bench_candidate", ""))

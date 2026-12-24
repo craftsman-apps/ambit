@@ -12,6 +12,7 @@ The directory holds what the run collected:
                                  and the cpu columns are "-" when no sample fell in the run)
   bench/candidate/runs.tsv       the same for the candidate
   suites/stress.json restarts.json rollback.json     test/stress.sh, restarts.sh, rollback.sh (field `pass`)
+  suites/stress-previous.json    test/stress.sh of the previous release on the same machine; shown under load_limit, never a check
   suites/pod-security.json       .github/scripts/pod-security.sh (the findings that no exception explains)
   attack-results.json            hack/attack-report.py (optional until AP6 and AP7 are merged)
 
@@ -115,6 +116,20 @@ def suite_from_file(name, directory, rel):
     if doc.get("pass") is True:
         return {"status": "pass", "reason": ""}
     return {"status": "fail", "reason": str(doc.get("reason") or "pass is not true")}
+
+
+def load_limit(path):
+    """What test/stress.sh found for one release: the breaking point of each path and the processor it was measured on.
+    None without a result. Information only (the previous release is never a check): the suite "stress" judges the candidate."""
+    doc, _ = read_json(path)
+    if not isinstance(doc, dict) or not isinstance(doc.get("paths"), dict):
+        return None
+    points = {name: (p.get("breaking_point") or {}) for name, p in doc["paths"].items() if isinstance(p, dict)}
+    return {
+        "cpu_model": (doc.get("machine") or {}).get("cpu_model") or "processor not recorded",
+        "pass": doc.get("pass") is True,
+        "paths": {name: {k: b.get(k) for k in ("last_passed_rate", "first_failed_rate")} for name, b in points.items()},
+    }
 
 
 def attack_status(directory, commit):
@@ -244,6 +259,8 @@ def main(argv=None):
         "failed": failed,
         "suites": suites,
         "bench": bench,
+        "load_limit": {which: load_limit(os.path.join(args.dir, "suites", name))
+                       for which, name in (("previous", "stress-previous.json"), ("candidate", "stress.json"))},
     }
     out = args.out or os.path.join(args.dir, "summary.json")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)

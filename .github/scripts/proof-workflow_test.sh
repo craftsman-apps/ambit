@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The step order of the measure job of release-proof.yml (the comparison of two releases is fair): see proof-workflow_test.py.
+# The shape of release-proof.yml (the comparison of two releases is fair, three jobs) and the steps that fail its jobs: see
+# proof-workflow_test.py.
 set -euo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 python3 -I .github/scripts/proof-workflow_test.py .github/workflows/release-proof.yml
@@ -64,7 +65,7 @@ t = open(sys.argv[1]).read()
 name = "      - name: The restarts verdict and the result file names\n"
 if name not in t: sys.exit("FAIL: the step that checks the result file names is missing")
 a = t.index(name)
-if not t.index("        run: test/restarts.sh\n") < a < t.index('      - name: "Cluster 1: diagnostics"'):
+if not t.index("        run: test/restarts.sh\n") < a < t.index('      - name: "Diagnostics (a failed setup or suite)"'):
     sys.exit("FAIL: the file name check must come right after test/restarts.sh")
 b = t.index("        run: |\n", a) + len("        run: |\n")
 open(sys.argv[2], "w").write(textwrap.dedent(t[b:t.index("      - name:", b)]))
@@ -88,4 +89,85 @@ rm "$tmp/run/ambit-proven/suites/restarts.json"
 verdict absent > "$tmp/err"
 grep -q '^::error::restarts wrote no verdict' "$tmp/err" || { echo "FAIL: a missing verdict is not an error line"; cat "$tmp/err"; exit 1; }
 echo "ok   a failed or missing restarts verdict is an error line, and the job goes on"
+# A moved or dropped rule of the three jobs is refused.
+python3 -I - .github/workflows/release-proof.yml "$tmp" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+def mutate(name, old, new):
+    assert old in t, (name, old)
+    open(f"{sys.argv[2]}/{name}.yml", "w").write(t.replace(old, new, 1))
+mutate("fresh", "        id: upgrade\n        timeout-minutes: 30\n        run: .github/scripts/proof-upgrade.sh\n      - name: \"Candidate: test/restarts.sh", "        id: upgrade\n        timeout-minutes: 30\n        run: true\n      - name: \"Candidate: test/restarts.sh")
+mutate("nodelete", "        run: .github/scripts/proof-cluster.sh delete\n\n      # ---- 2.", "        run: true\n\n      # ---- 2.")
+mutate("flight", '      MAX_IN_FLIGHT: "32768"\n', "")
+mutate("stressenv", '        env: { OUT: "${{ github.workspace }}/ambit-proven/suites" }\n        run: test/stress.sh', '        env: { OUT: "${{ github.workspace }}/ambit-proven/suites", RUNS: "1" }\n        run: test/stress.sh')
+mutate("noupload", "          name: proof-restarts\n", "          name: proof-other\n")
+mutate("nocollect", "needs: [plan, measure, restarts, rollback, attack-tests, attack-join]", "needs: [plan, measure, rollback, attack-tests, attack-join]")
+mutate("result", "RESTARTS: ${{ needs.restarts.result }}", "RESTARTS: success")
+mutate("joinwait", "needs: [plan, measure, attack-tests]\n", "needs: [plan, measure, restarts, attack-tests]\n")
+PY
+for v in fresh:"not a fresh installation" nodelete:"is deleted before" flight:"MAX_IN_FLIGHT" stressenv:"same settings" noupload:"uploads proof-restarts" \
+  nocollect:"collect waits for all jobs" result:"collect takes RESTARTS" joinwait:"attack-join does not wait"; do
+  f=${v%%:*}; msg=${v#*:}
+  if python3 -I .github/scripts/proof-workflow_test.py "$tmp/$f.yml" 2>"$tmp/err"; then echo "FAIL: $f must fail the test"; exit 1; fi
+  grep -q "$msg" "$tmp/err" || { echo "FAIL: $f: '$msg' is not named"; cat "$tmp/err"; exit 1; }
+  echo "ok   $f is refused"
+done
+
+# The steps that fail a job, run as the workflow runs them (bash -e).
+python3 -I - .github/workflows/release-proof.yml "$tmp" <<'PY'
+import sys, textwrap
+t = open(sys.argv[1]).read()
+for file, name in (("fail-measure", "The job fails when a suite of it failed"), ("fail-restarts", "The job fails without a restarts verdict of pass=true"),
+                   ("fail-rollback", "The job fails without a verdict of pass=true for rollback and stress"),
+                   ("gate", "The run fails when a suite failed, a job did not succeed or a file is missing")):
+    a = t.index(f"      - name: {name}\n")
+    b = t.index("        run: |\n", a) + len("        run: |\n")
+    lines = []
+    for line in t[b:].split("\n"):
+        if line and not line.startswith("          "):
+            break
+        lines.append(line)
+    open(f"{sys.argv[2]}/{file}.sh", "w").write(textwrap.dedent("\n".join(lines)) + "\n")
+PY
+want() { # want <rc> <name> <script> [VAR=value...]: run the step in $tmp/job
+  local rc=0 expected=$1 name=$2 script=$3; shift 3
+  (cd "$tmp/job" && env "$@" bash -e "$tmp/$script.sh") >"$tmp/out" 2>&1 || rc=$?
+  [ "$rc" = "$expected" ] || { echo "FAIL: $name: want exit $expected, got $rc"; cat "$tmp/out"; exit 1; }
+  echo "ok   $name"
+}
+P="$tmp/job/ambit-proven"; mkdir -p "$P/suites"
+ok_measure="bench-previous=success contracts=success pod-security=success bench-candidate=success"
+want 0 "measure: every suite step passed" fail-measure OUTCOMES="$ok_measure"
+want 1 "measure: a failed bench fails the job" fail-measure OUTCOMES="${ok_measure/bench-previous=success/bench-previous=failure}"
+want 1 "measure: a skipped candidate bench fails the job" fail-measure OUTCOMES="${ok_measure/bench-candidate=success/bench-candidate=skipped}"
+verdicts() { for s in restarts rollback stress; do echo '{"pass":true}' > "$P/suites/$s.json"; done; }
+verdicts
+want 0 "restarts: pass=true" fail-restarts PROOF="$P" OUTCOME=success
+want 1 "restarts: a failed step" fail-restarts PROOF="$P" OUTCOME=failure
+want 1 "restarts: a skipped step" fail-restarts PROOF="$P" OUTCOME=skipped
+echo '{"pass":false}' > "$P/suites/restarts.json"; want 1 "restarts: pass=false fails the job" fail-restarts PROOF="$P" OUTCOME=success
+rm "$P/suites/restarts.json"; want 1 "restarts: no verdict fails the job" fail-restarts PROOF="$P" OUTCOME=success
+verdicts
+both="rollback=success stress=success"
+want 0 "rollback: both verdicts pass" fail-rollback PROOF="$P" OUTCOMES="$both" PREVIOUS_LOAD=success
+want 0 "rollback: the load limit of the previous release is not a check" fail-rollback PROOF="$P" OUTCOMES="$both" PREVIOUS_LOAD=failure
+grep -q '^::warning::the load limit of the previous release was not measured' "$tmp/out" || { echo "FAIL: no warning"; cat "$tmp/out"; exit 1; }
+want 1 "rollback: a skipped stress step" fail-rollback PROOF="$P" OUTCOMES="rollback=success stress=skipped" PREVIOUS_LOAD=success
+echo '{"pass":false}' > "$P/suites/stress.json"; want 1 "rollback: stress pass=false fails the job" fail-rollback PROOF="$P" OUTCOMES="$both" PREVIOUS_LOAD=success
+verdicts; rm "$P/suites/rollback.json"; want 1 "rollback: no rollback verdict fails the job" fail-rollback PROOF="$P" OUTCOMES="$both" PREVIOUS_LOAD=success
+
+all=(SUMMARY=success MEASURE=success RESTARTS=success ROLLBACK=success)
+files() { local f; for f in runner.json runner-restarts.json runner-rollback.json; do echo '{}' > "$P/$f"; done; }
+files
+want 0 "collect: three jobs and every file" gate "${all[@]}"
+want 1 "collect: a failed summary" gate "${all[@]}" SUMMARY=failure
+for job in MEASURE RESTARTS ROLLBACK; do
+  for result in failure cancelled skipped ""; do
+    want 1 "collect fails when $job is '${result:-empty}'" gate "${all[@]}" "$job=$result"
+  done
+done
+for f in runner.json runner-restarts.json runner-rollback.json; do
+  files; rm "$P/$f"; want 1 "collect fails without $f" gate "${all[@]}"
+  grep -q "ambit-proven/$f is missing" "$tmp/out" || { echo "FAIL: $f is not named"; cat "$tmp/out"; exit 1; }
+done
 echo "PASS proof-workflow_test"

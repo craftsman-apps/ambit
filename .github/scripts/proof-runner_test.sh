@@ -199,4 +199,19 @@ assert s["pass"] is True and s["suites"]["attack"]["status"] == "pass" and "owne
 PY
 echo "ok   a not_run case and item are accepted only with the owner-approved written reason, and failures are still refused"
 
+# the load limit of both versions: shown with the processor, never a check
+stress() { # file cpu passed failed
+  printf '{"pass":true,"machine":{"cpu_model":"%s"},"paths":{"llm-key":{"breaking_point":{"last_passed_rate":%s,"first_failed_rate":%s}}}}\n' "$2" "$3" "$4" > "$d/suites/$1"
+}
+printf 'llm-direct 10 1 1.0 2.0 3.0 300 0\nllm-direct 10 2 3.0 4.0 5.0 300 0\nllm-direct 10 3 2.0 3.0 4.0 300 0\n' > "$d/bench/candidate/runs.tsv"
+stress stress.json "AMD EPYC" 200 400; stress stress-previous.json "AMD EPYC" 400 800
+limits() { python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["load_limit"], sort_keys=True))' "$d/summary.json"; }
+python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/dev/null
+[ "$(limits)" = '{"candidate": {"cpu_model": "AMD EPYC", "pass": true, "paths": {"llm-key": {"first_failed_rate": 400, "last_passed_rate": 200}}}, "previous": {"cpu_model": "AMD EPYC", "pass": true, "paths": {"llm-key": {"first_failed_rate": 800, "last_passed_rate": 400}}}}' ] ||
+  { echo "FAIL: load_limit"; limits; exit 1; }
+rm "$d/suites/stress-previous.json"
+python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/dev/null || { echo "FAIL: a missing previous load limit is not a failure"; exit 1; }
+limits | grep -q '"previous": null' || { echo "FAIL: a missing previous load limit is not null"; limits; exit 1; }
+echo "ok   summary.json shows the load limit and processor of both versions; a missing previous one is not a failure"
+
 echo "PASS proof-runner_test"

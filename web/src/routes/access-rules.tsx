@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState } from "react";
-import { Link, Navigate, useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, Navigate, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper, createSortedRowModel, rowSortingFeature, sortFn_text, tableFeatures, useTable } from "@tanstack/react-table";
 import { isProposed, sendJSON, useChanges, useConfig, useMe, useModels, useRule, useRules, useServers, type PullRequest, type RuleView } from "@/api";
@@ -10,6 +10,7 @@ import { Shell, Status } from "@/components/shell";
 import { SideLayout } from "@/components/side-layout";
 import { cn } from "@/lib/utils";
 import { agentPath } from "@/lib/agent-detail";
+import { agentScopeNote, ruleSavedNewServer } from "@/lib/agents";
 import { closedWording } from "@/lib/audit-mode";
 import { listSearch, serverAccessText, serverText } from "@/lib/rule-form";
 import type { AgentView } from "@/lib/agents";
@@ -52,6 +53,7 @@ export function AccessRulesPage() {
   const changes = useChanges(gitops && isAdmin); // the open changes are for admins only
   // The filter is in the address, so Cancel and Save on the form pages come back to the same list.
   const filter = filterParam === "attention" ? "attention" : "all";
+  const savedNewServer = useRouterState({ select: (s) => !!(s.location.state as unknown as Record<string, unknown>)[ruleSavedNewServer] });
 
   const columns = useMemo(() => col.columns([
     col.accessor("name", { header: "Rule", cell: (c) => (
@@ -97,6 +99,7 @@ export function AccessRulesPage() {
             </div>
             {isAdmin && <Button className="w-auto" onClick={() => toForm()}>New rule</Button>}
           </div>
+          {savedNewServer && <p role="status" className="mb-4 rounded-md border border-line bg-surface p-3 text-small" data-testid="agent-scope-note">{agentScopeNote}</p>}
           {isAdmin && <div className="mb-3 flex gap-1.5 text-small">
             {([["all", `All ${rules.data?.length ?? 0}`], ["attention", `Needs attention ${attention}`]] as const).map(([k, label]) => (
               <button key={k} type="button" onClick={() => navigate({ search: (p: Record<string, unknown>) => ({ ...p, filter: k === "all" ? undefined : k }) as never, replace: true, state: true })} aria-pressed={filter === k}

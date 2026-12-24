@@ -120,7 +120,7 @@ On **Access rules**, a click on a row opens the rule's panel: who it lets in, wh
 
 - **New rule** is `/access-rules/new`. Give the rule a name (any characters; the console shows the Kubernetes name it makes from it), choose who it lets in, and choose the models and MCP tools. **Create rule** saves it.
 - **Edit** is `/access-rules/<name>/edit`, where `<name>` is the object name. The form has the same fields as the new page, without the name.
-- **Cancel** and **Save changes** return to the list with the same filter, and the rule selected.
+- **Cancel** and **Save changes** return to the list with the same filter, and the rule selected. After a rule with a new server is saved, the list says that agents can use a server only when their own scope lists it.
 - **New rule with this model** (or **with this MCP server**), on a model or server that no rule names, opens the new page with that model or server already chosen: `/access-rules/new?model=<name>`.
 - The old address `/access-rules?edit=<name>` still works: it opens the edit page.
 

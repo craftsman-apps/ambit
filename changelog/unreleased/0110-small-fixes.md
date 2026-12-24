@@ -1,1 +1,2 @@
 - CLI: `ambit upgrade` warns before the question when `console.image.tag` differs from the new version, and ends with a warning when the Ambit Deployments still run another image. A mirror with the right tag, an image named by digest and a tag followed by a digest give no warning.
+- Console: the person page and the access rules list after a save say that agents can use a server only when their own scope lists it. The person page links to the person's agents.

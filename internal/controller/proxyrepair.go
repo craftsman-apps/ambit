@@ -93,7 +93,7 @@ func (r *Reconciler) repairBefore(ctx context.Context, s v1.Server) repairStep {
 		return st
 	}
 	st.object, st.state = o, readRepair(o)
-	st.server, st.proxy = r.serverPods(ctx, s.Name)
+	st.server, st.proxy = r.serverPods(ctx, r.Client, s.Name)
 	now := r.now()
 	force := false
 	switch f := r.repairFails[s.UID]; {
@@ -184,14 +184,15 @@ func (r *Reconciler) repairAfter(ctx context.Context, s v1.Server, st repairStep
 		err = r.patchRepair(ctx, o, next, "")
 	}
 	if err != nil {
+		delete(r.toolsRead, s.UID) // what was read is not on record: read again, as after a status that was not saved
 		return st.state, err
 	}
 	return next, nil
 }
 
 // restartProxy asks ToolHive for a rolling restart of the proxy of s. A pass takes long (the apply, the tool reads), so
-// the pods, the MCPServer and the Server are looked at again first; and the write is refused when the MCPServer changed
-// since that look, so a stale pass never restarts a second time.
+// the pods, the MCPServer and the Server are looked at again first, all from the API server and not the cache; and the
+// write is refused when the MCPServer changed since that look, so a stale pass never restarts a second time.
 func (r *Reconciler) restartProxy(ctx context.Context, s v1.Server, st repairStep, due func(time.Time)) (proxyRepair, error) {
 	o, err := r.liveMCPServer(ctx, s.Name)
 	if err != nil {
@@ -201,9 +202,8 @@ func (r *Reconciler) restartProxy(ctx context.Context, s v1.Server, st repairSte
 	if err := r.Live.Get(ctx, client.ObjectKeyFromObject(&s), &now); err != nil {
 		return st.state, client.IgnoreNotFound(err)
 	}
-	server, proxy := r.serverPods(ctx, s.Name)
-	if server != st.server || proxy != st.proxy || readRepair(o) != st.state || o.GetGeneration() != st.object.GetGeneration() ||
-		now.Generation != s.Generation || !r.repairs(now, o) {
+	server, proxy := r.serverPods(ctx, r.Live, s.Name)
+	if server != st.server || proxy != st.proxy || readRepair(o) != st.state || !same(o, st.object) || !same(&now, &s) || !r.repairs(now, o) {
 		due(r.now().Add(repairRetry))
 		return st.state, nil
 	}
@@ -221,6 +221,11 @@ func (r *Reconciler) restartProxy(ctx context.Context, s v1.Server, st repairSte
 	log.FromContext(ctx).Info("restarting the server's proxy", "server", s.Name, "restarts", next.Restarts)
 	r.event(&s, corev1.EventTypeNormal, "ProxyRestarted", proxyRestartedMessage(next.RestartedAt))
 	return next, nil
+}
+
+// same: a is the object b was, with the same spec.
+func same(a, b metav1.Object) bool {
+	return a.GetUID() == b.GetUID() && a.GetGeneration() == b.GetGeneration()
 }
 
 func (r *Reconciler) liveMCPServer(ctx context.Context, name string) (*unstructured.Unstructured, error) {
@@ -271,7 +276,7 @@ func (r *Reconciler) repairCondition(s v1.Server, p proxyRepair, c metav1.Condit
 		due(settled)
 		return c
 	}
-	return cond(metav1.ConditionFalse, "ProxyRestartsStopped", fmt.Sprintf("Ambit restarted this server's proxy %d times and could still not read its tools, so it stopped. "+
+	return cond(metav1.ConditionFalse, "ProxyRestartsStopped", fmt.Sprintf("Ambit asked ToolHive to restart this server's proxy %d times and could still not read its tools, so it stopped. "+
 		"Check the server's pod, then restart the proxy: kubectl -n %s rollout restart deployment/%s", p.Restarts, r.Namespace, s.Name))
 }
 
@@ -326,18 +331,18 @@ func podIdentity(p *corev1.Pod) string {
 	return string(p.UID) + "/" + strings.Join(ids, ",")
 }
 
-// serverPods are the identities of the server's pod and of its one proxy pod; "" for one that is not there, not Ready,
-// or (the proxy) not alone, as during a rollout.
-func (r *Reconciler) serverPods(ctx context.Context, name string) (server, proxy string) {
+// serverPods are the identities of the server's pod and of its one proxy pod, as from has them; "" for one that is not
+// there, not Ready, or (the proxy) not alone, as during a rollout.
+func (r *Reconciler) serverPods(ctx context.Context, from client.Reader, name string) (server, proxy string) {
 	var pod corev1.Pod
-	switch err := r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name + "-0"}, &pod); {
+	switch err := from.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name + "-0"}, &pod); {
 	case client.IgnoreNotFound(err) != nil:
 		log.FromContext(ctx).Error(err, "read the server's pod", "server", name)
 	case err == nil && pod.Labels["app"] == name && pod.Labels["toolhive"] == "true":
 		server = podIdentity(&pod)
 	}
 	var proxies corev1.PodList
-	if err := r.List(ctx, &proxies, client.InNamespace(r.Namespace), client.MatchingLabels{
+	if err := from.List(ctx, &proxies, client.InNamespace(r.Namespace), client.MatchingLabels{
 		"app.kubernetes.io/name": "mcpserver", "app.kubernetes.io/instance": name, "toolhive": "true"}); err != nil {
 		log.FromContext(ctx).Error(err, "list the server's proxy pods", "server", name)
 		return server, ""

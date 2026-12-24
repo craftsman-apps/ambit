@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -558,6 +560,14 @@ func TestProxyRepairLooksAgainBeforeTheRestart(t *testing.T) {
 		}},
 		"a proxy replaced during the read":     {during: func(w *repairWorld) { w.replaceProxy() }},
 		"a server scaled to 0 during the read": {during: func(w *repairWorld) { w.delete("time-0") }},
+		"a Server made again under the same name during the read": {during: func(w *repairWorld) {
+			if err := envClient.Delete(w.t.Context(), w.server()); err != nil {
+				w.t.Fatal(err)
+			}
+			if err := envClient.Create(w.t.Context(), &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "time", Namespace: w.ns}, Spec: stdioSpec()}); err != nil {
+				w.t.Fatal(err)
+			}
+		}},
 		"a Server deleted during the read": {during: func(w *repairWorld) {
 			update(w, func(s *v1.Server) { s.Finalizers = []string{"example.com/hold"} })
 			if err := envClient.Delete(w.t.Context(), w.server()); err != nil {
@@ -588,6 +598,95 @@ func TestProxyRepairLooksAgainBeforeTheRestart(t *testing.T) {
 				t.Fatalf("restarted %q", v)
 			}
 		})
+	}
+}
+
+// stalePods is a cache that has not seen the latest pod events: it answers with the pods it was made with.
+type stalePods struct {
+	client.Client
+	pods []corev1.Pod
+}
+
+func (c stalePods) Get(ctx context.Context, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+	p, ok := o.(*corev1.Pod)
+	if !ok {
+		return c.Client.Get(ctx, key, o, opts...)
+	}
+	for i := range c.pods {
+		if c.pods[i].Name == key.Name {
+			c.pods[i].DeepCopyInto(p)
+			return nil
+		}
+	}
+	return apierrors.NewNotFound(corev1.Resource("pods"), key.Name)
+}
+
+func (c stalePods) List(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
+	pods, ok := l.(*corev1.PodList)
+	if !ok {
+		return c.Client.List(ctx, l, opts...)
+	}
+	pods.Items = nil
+	for i := range c.pods {
+		if c.pods[i].Labels["app.kubernetes.io/instance"] != "" {
+			pods.Items = append(pods.Items, *c.pods[i].DeepCopy())
+		}
+	}
+	return nil
+}
+
+// The restart is decided on the pods as the API server has them, not on a cache that lags behind.
+func TestProxyRepairDoesNotTrustALaggingCache(t *testing.T) {
+	w := newRepairWorld(t, stdioSpec())
+	r := w.controller()
+	w.start(r)
+	w.replaceServer()
+	w.stale()
+	w.pass(r)
+	var seen corev1.PodList
+	if err := envClient.List(t.Context(), &seen, client.InNamespace(w.ns)); err != nil {
+		t.Fatal(err)
+	}
+	r.Client = stalePods{envClient, seen.Items}
+	w.replaceProxy()
+	w.later(r, repairRetry)
+	if v := w.restartedAt(); v != "" {
+		t.Fatalf("restarted %q", v)
+	}
+}
+
+// failingRepairWrite fails the next write of what is known of a proxy.
+type failingRepairWrite struct {
+	client.Client
+	fail *atomic.Bool
+}
+
+func (f failingRepairWrite) Patch(ctx context.Context, o client.Object, p client.Patch, opts ...client.PatchOption) error {
+	if u, ok := o.(*unstructured.Unstructured); ok && u.GetKind() == "MCPServer" && p.Type() == types.MergePatchType && f.fail.Swap(false) {
+		return errors.New("the API server is busy")
+	}
+	return f.Client.Patch(ctx, o, p, opts...)
+}
+
+// A good read whose record was not written is made again: the count must not stay.
+func TestProxyRepairKeepsAGoodReadWhenTheWriteFails(t *testing.T) {
+	w := newRepairWorld(t, stdioSpec())
+	r := w.controller()
+	fail := &atomic.Bool{}
+	r.Client = failingRepairWrite{envClient, fail}
+	w.start(r)
+	w.fault(r)
+	w.replaceProxy()
+	w.pass(r) // the new proxy is on record; its read failed
+	w.healed()
+	w.now = w.now.Add(toolsRetry)
+	fail.Store(true)
+	if _, err := r.Reconcile(t.Context(), reconcile.Request{}); err == nil || fail.Load() {
+		t.Fatalf("no write failed: %v", err)
+	}
+	w.pass(r)
+	if p := readRepair(w.mcpServer()); p.Restarts != 0 || p.Awaiting {
+		t.Fatalf("the good read is lost: %+v", p)
 	}
 }
 

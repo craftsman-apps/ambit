@@ -139,6 +139,7 @@ const config: Config = {
           {to: '/stack', label: 'The stack'},
           {to: '/compare', label: 'Compare'},
           {to: '/security', label: 'Security and status'},
+          {to: '/servers-tested', label: 'Servers we tested'},
         ]},
         {to: '/proven', label: 'Ambit Proven', position: 'left', activeBasePath: '/proven'},
         {type: 'docSidebar', sidebarId: 'docs', position: 'left', label: 'Docs'},
@@ -155,6 +156,7 @@ const config: Config = {
           {label: 'The stack', to: '/stack'},
           {label: 'Compare', to: '/compare'},
           {label: 'Security and status', to: '/security'},
+          {label: 'Servers we tested', to: '/servers-tested'},
         ]},
         {title: 'Features', items: [
           {label: 'Agent control', to: '/agent-control'},

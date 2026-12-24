@@ -290,7 +290,7 @@ test('the sitemap has every published post and hides the Blog lists and /why, an
   for (const hidden of ['/blog/tags', '/blog/archive', '/blog/page', '/blog/authors', '/releases/archive', '/releases/page', '/search', '/why']) {
     assert.ok(!paths.some((p) => p === hidden || p.startsWith(`${hidden}/`)), `sitemap includes ${hidden}`);
   }
-  for (const page of ['/proven', '/agent-control', '/access', '/audit-trail', '/sign-in', '/stack', '/compare', '/security', '/glossary']) assert.ok(paths.includes(page), `sitemap misses ${page}`);
+  for (const page of ['/proven', '/agent-control', '/access', '/audit-trail', '/sign-in', '/stack', '/compare', '/security', '/servers-tested', '/glossary']) assert.ok(paths.includes(page), `sitemap misses ${page}`);
   assert.ok(paths.includes('/proven/v0.9.0'), 'sitemap misses /proven/v0.9.0');
   const llmsText = readFileSync(join(buildDir, 'llms.txt'), 'utf8');
   const llms = urlsIn(llmsText);
@@ -298,5 +298,56 @@ test('the sitemap has every published post and hides the Blog lists and /why, an
   assert.ok(llms.has('https://ambitproject.dev/docs/ai-gateway-stack'));
   assert.ok(llms.has('https://ambitproject.dev/why'));
   assert.ok(llms.has('https://ambitproject.dev/docs/attack-tests'), 'llms.txt misses the attack tests page');
-  assert.ok(llms.has('https://ambitproject.dev/proven/v0.9.0'), 'llms.txt misses the Proven report');
+  assert.ok(llmsText.includes('[Ambit Proven report](https://ambitproject.dev/proven):'), 'llms.txt misses the link to the newest Proven report');
+  assert.ok(![...llms].some((u) => u.includes('/proven/v')), 'llms.txt names the Proven report of one version');
+  assert.ok(llms.has('https://ambitproject.dev/servers-tested'), 'llms.txt misses the servers-tested page');
+});
+
+test('the servers-tested page has the exact answer, one canonical, and one table generated from its data file with counts that match the text', {skip: !hasBuild && 'run npm run build first'}, () => {
+  const file = join(buildDir, 'servers-tested.html');
+  assert.ok(existsSync(file), 'build/servers-tested.html missing');
+  const html = readFileSync(file, 'utf8');
+  assert.deepEqual(canonicalLinks(html), ['https://ambitproject.dev/servers-tested'], 'canonical');
+  const servers = JSON.parse(readFileSync(join(siteDir, 'src', 'data', 'servers-tested.json'), 'utf8'));
+  const counts = servers.reduce((n, s) => ({...n, [s.result]: (n[s.result] ?? 0) + 1}), {});
+  const total = servers.length;
+  const callWorks = counts['tool call works'] ?? 0;
+  const working = callWorks + (counts['shows its tools'] ?? 0);
+  const notWorking = (counts['needs your settings or account'] ?? 0) + (counts['does not start'] ?? 0);
+  const requiresSettings = servers.filter((s) => s.settingsRequired).length;
+  const YOUR_SETTINGS = 'Your own settings (the list marks them as required)';
+  const $ = load(html);
+  const text = $('main').text().replace(/\s+/g, ' ').trim();
+  assert.ok(text.includes(`${working} of the ${total} container servers in ToolHive's public list start and show their tools through Ambit 0.10.0.`), 'the exact opening answer is missing');
+  assert.ok(text.includes(`for ${callWorks} servers a tool call`), 'the tool call count is missing');
+  assert.ok(text.includes(`${notWorking} do not start`), 'the not-start count is missing');
+  assert.ok(text.includes(`The list marks settings as required for ${requiresSettings} servers`), 'the settings-required count is missing in How we tested');
+  assert.ok(text.includes(`For the ${requiresSettings} servers whose list entry marks settings as required`), 'the settings-required count is missing in No real accounts');
+  assert.equal(requiresSettings, 24);
+  const noExtra = servers.filter((s) => !s.setting && !s.settingsRequired).length;
+  assert.equal(noExtra, 29);
+  assert.ok(text.includes(`${noExtra} were tested with no extra setting. Of all ${total} servers, ${notWorking} do not start`), 'the no-extra-setting and not-start counts are missing');
+  assert.ok(!text.includes('29 ran with no extra setting. The other 14 do not start'), 'the old no-extra-setting sentence is present');
+  assert.ok(text.includes('The test ran on 2026-12-24 with the 0.10.0 code before its release (commit 16cc1db1)'), 'the pre-release test commit is missing');
+  assert.equal((text.match(/before its release/g) ?? []).length, 1, 'the pre-release test is stated more than once');
+  assert.equal($('main table').length, 1, 'one table of servers expected');
+  const table = $('main table').first();
+  assert.deepEqual(table.find('thead th').map((_, el) => $(el).text().trim()).get(), ['Server', 'Result', 'Setting needed', 'Note']);
+  const rows = table.find('tbody tr').toArray().map((tr) => $(tr).children('th,td').toArray().map((c) => $(c).text().trim()));
+  assert.deepEqual(rows, servers.map((s) => [s.name, s.result, s.setting || (s.settingsRequired ? YOUR_SETTINGS : 'None'), s.note || '']));
+  assert.equal(rows.filter((r) => r[2] === YOUR_SETTINGS).length, 24);
+  const shown = rows.reduce((n, r) => ({...n, [r[1]]: (n[r[1]] ?? 0) + 1}), {});
+  assert.deepEqual(shown, counts);
+  assert.equal(shown['tool call works'], 6);
+  assert.equal(shown['shows its tools'], 39);
+  assert.equal(shown['needs your settings or account'], 9);
+  assert.equal(shown['does not start'], 5);
+  assert.equal(working, 45);
+  assert.equal(notWorking, 14);
+  const lower = text.toLowerCase();
+  for (const bad of ['supports 108 servers', 'certified', 'compatible with all', 'supports mcp 2026-07-28']) assert.ok(!lower.includes(bad), `page includes "${bad}"`);
+  assert.ok(!text.includes('in this checkout'), 'the page still says "in this checkout"');
+  assert.ok(!text.includes('servers-tested.json'), 'the page still names the data file path');
+  assert.ok(text.includes('ToolHive is an open-source project that runs MCP servers as containers in your cluster. Ambit uses it to run container servers'), 'the ToolHive definition is missing');
+  assert.ok(text.includes('for a server that did not start, no setting of this test made it start'), 'the meaning of None for a failed server is missing');
 });

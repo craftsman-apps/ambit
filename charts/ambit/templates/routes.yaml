@@ -130,7 +130,7 @@ spec:
         matchExpressions:
           - 'size(request.pathAndQuery) <= 2048'
 ---
-# An identity provider's authorization code and state can make the callback address long.
+# An identity provider's authorization code can make the callback address long.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata: { name: ambit-dex-callback-length }

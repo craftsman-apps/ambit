@@ -159,14 +159,15 @@ after=$(dex_requests)
 # Dex's http_requests_total counts requests that reach its instrumented handlers; /dex/static, /dex/theme and paths without a
 # Dex handler are proved by their status alone.
 [[ "$before" == "$after" ]] || fail "9b a refused request reached Dex: http_requests_total was $before, then $after"
-# A callback address of about 4,000 bytes (an identity provider's code and state) is passed to Dex; Dex refuses the
-# unknown state, 400.
-cbstate=$(python3 -c 'print("s" * 4000)')
-c=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/dex/callback?state=$cbstate")
-[[ "$c" == 400 ]] || fail "9b a callback address of about 4,000 bytes did not reach Dex: HTTP $c"
+# A callback address of about 4,000 bytes (an identity provider's authorization code and a short state) is passed to Dex.
+# Dex looks up the short state, not the code; the unknown state is not found and Dex answers 400.
+cbcode=$(python3 -c 'print("s" * 4000)')
+c=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/dex/callback?state=no-such-state&code=$cbcode")
 after_cb=$(dex_requests)
-(( after_cb > after )) || fail "9b a callback address of about 4,000 bytes reached Dex (HTTP $c) but Dex's request counter did not rise: $after, then $after_cb"
-pass "9b the Gateway passes to Dex only the methods and parameters that the sign-in uses: allowed names percent-encoded and twice pass, a 4,000-byte callback address reaches Dex (400); another method (403 or 404), a POST under /dex/auth that is not the password form path (403), an unknown, percent-encoded, repeated or undecodable name, an unknown form field, an over-length address or password form body (403) are refused and Dex's request counter stays at $before before the callback"
+if (( after_cb > after )); then cb_rose=yes; else cb_rose=no; fi
+[[ "$c" == 400 ]] || fail "9b a callback address of about 4,000 bytes with a short unknown state: HTTP $c, Dex's request counter rose: $cb_rose ($after -> $after_cb), want HTTP 400"
+[[ "$cb_rose" == yes ]] || fail "9b a callback address of about 4,000 bytes with a short unknown state: HTTP $c, Dex's request counter rose: $cb_rose ($after -> $after_cb), want counter rose: yes"
+pass "9b the Gateway passes to Dex only the methods and parameters that the sign-in uses: allowed names percent-encoded and twice pass, a 4,000-byte callback address with a short unknown state reaches Dex (400, counter rises); another method (403 or 404), a POST under /dex/auth that is not the password form path (403), an unknown, percent-encoded, repeated or undecodable name, an unknown form field, an over-length address or password form body (403) are refused and Dex's request counter stays at $before before the callback"
 
 # 10 · who may reach Dex's web port (NetworkPolicy ambit-dex): the private Gateway, the agentgateway controller, the console and Dex itself.
 # The control is a pod with the Gateway's label: it must get an answer, so the blocked case is the policy and not DNS or the image.

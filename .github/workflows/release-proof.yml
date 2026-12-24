@@ -684,7 +684,7 @@ jobs:
             jq -r '"Measured on a GitHub-hosted runner (" + .label + ")\n" + (.suites | to_entries | map("- " + .key + ": " + .value.status + (if .value.reason != "" then " (" + .value.reason + ")" else "" end)) | join("\n"))' ambit-proven/summary.json >> "$GITHUB_STEP_SUMMARY"
             jq -r '.load_limit | to_entries[] | "- load limit (information only), " + .key + " release " + .value.version + ": " + (if .value.status != "measured" then "not measured (" + .value.reason + ")"
               else (.value.paths | to_entries | map(.key + " passed " + (.value.last_passed_rate // "none" | tostring) + " and failed " + (.value.first_failed_rate // "none" | tostring) + " requests per second") | join("; "))
-                + " (" + .value.cpu_model + ")" end)' ambit-proven/summary.json >> "$GITHUB_STEP_SUMMARY"
+                + " (" + .value.cpu_model + ")" + (if .value.pass then "" else "; not passed: " + .value.reason end) end)' ambit-proven/summary.json >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$rc"
       - name: The run fails when a suite failed, a job did not succeed or a file is missing

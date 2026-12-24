@@ -100,13 +100,16 @@ mutate("fresh", "        id: upgrade\n        timeout-minutes: 30\n        run: 
 mutate("nodelete", "        run: .github/scripts/proof-cluster.sh delete\n\n      # ---- 2.", "        run: true\n\n      # ---- 2.")
 mutate("flight", '      MAX_IN_FLIGHT: "32768"\n', "")
 mutate("stressenv", '        env: { OUT: "${{ github.workspace }}/ambit-proven/suites" }\n        run: test/stress.sh', '        env: { OUT: "${{ github.workspace }}/ambit-proven/suites", RUNS: "1" }\n        run: test/stress.sh')
+mutate("devimage", 'CANDIDATE_IMAGE="ghcr.io/craftsman-apps/ambit-console:$version"', "CANDIDATE_IMAGE=ambit-console:dev")
+mutate("gating", "        id: stress_previous\n        if: ${{ !cancelled() && steps.install_previous.outcome == 'success' }}\n        continue-on-error: true\n", "        id: stress_previous\n        if: ${{ !cancelled() && steps.install_previous.outcome == 'success' }}\n")
 mutate("noupload", "          name: proof-restarts\n", "          name: proof-other\n")
 mutate("nocollect", "needs: [plan, measure, restarts, rollback, attack-tests, attack-join]", "needs: [plan, measure, rollback, attack-tests, attack-join]")
 mutate("result", "RESTARTS: ${{ needs.restarts.result }}", "RESTARTS: success")
 mutate("joinwait", "needs: [plan, measure, attack-tests]\n", "needs: [plan, measure, restarts, attack-tests]\n")
 PY
 for v in fresh:"not a fresh installation" nodelete:"is deleted before" flight:"MAX_IN_FLIGHT" stressenv:"same settings" noupload:"uploads proof-restarts" \
-  nocollect:"collect waits for all jobs" result:"collect takes RESTARTS" joinwait:"attack-join does not wait"; do
+  nocollect:"collect waits for all jobs" result:"collect takes RESTARTS" joinwait:"attack-join does not wait" \
+  devimage:"published image of the previous release" gating:"stress_previous is information only"; do
   f=${v%%:*}; msg=${v#*:}
   if python3 -I .github/scripts/proof-workflow_test.py "$tmp/$f.yml" 2>"$tmp/err"; then echo "FAIL: $f must fail the test"; exit 1; fi
   grep -q "$msg" "$tmp/err" || { echo "FAIL: $f: '$msg' is not named"; cat "$tmp/err"; exit 1; }
@@ -159,15 +162,22 @@ verdicts; rm "$P/suites/rollback.json"; want 1 "rollback: no rollback verdict fa
 all=(SUMMARY=success MEASURE=success RESTARTS=success ROLLBACK=success)
 files() { local f; for f in runner.json runner-restarts.json runner-rollback.json; do echo '{}' > "$P/$f"; done; }
 files
-want 0 "collect: three jobs and every file" gate "${all[@]}"
-want 1 "collect: a failed summary" gate "${all[@]}" SUMMARY=failure
+passed() { echo '{"pass":true}' > "$P/summary.json"; }
+passed
+want 0 "collect: three jobs and every file" gate "${all[@]}" RUNNER_TEMP="$tmp"
+jq -e '.pass == true' "$P/summary.json" >/dev/null || { echo "FAIL: a passed run lost pass=true"; exit 1; }
+want 1 "collect: a failed summary" gate "${all[@]}" RUNNER_TEMP="$tmp" SUMMARY=failure
+passed
+want 1 "collect: a rejected run" gate "${all[@]}" RUNNER_TEMP="$tmp" RESTARTS=failure
+jq -e '.pass == false' "$P/summary.json" >/dev/null || { echo "FAIL: summary.json of a rejected run still says pass"; exit 1; }
+echo "ok   summary.json of a rejected run says pass=false"
 for job in MEASURE RESTARTS ROLLBACK; do
   for result in failure cancelled skipped ""; do
-    want 1 "collect fails when $job is '${result:-empty}'" gate "${all[@]}" "$job=$result"
+    want 1 "collect fails when $job is '${result:-empty}'" gate "${all[@]}" RUNNER_TEMP="$tmp" "$job=$result"
   done
 done
 for f in runner.json runner-restarts.json runner-rollback.json; do
-  files; rm "$P/$f"; want 1 "collect fails without $f" gate "${all[@]}"
+  files; rm "$P/$f"; want 1 "collect fails without $f" gate "${all[@]}" RUNNER_TEMP="$tmp"
   grep -q "ambit-proven/$f is missing" "$tmp/out" || { echo "FAIL: $f is not named"; cat "$tmp/out"; exit 1; }
 done
 echo "PASS proof-workflow_test"

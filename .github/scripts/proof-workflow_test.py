@@ -166,6 +166,10 @@ def main():
               and '> "$PROOF/suites/stress-previous.json"' in rollback[bpos["stress_previous"]],
               "the candidate's result is suites/stress.json; the previous release's is suites/stress-previous.json")
         check("proof-upgrade.sh" in rollback[bpos["upgrade"]], "the candidate's load limit is measured on an upgraded candidate")
+        check('CANDIDATE_IMAGE="ghcr.io/craftsman-apps/ambit-console:$version" CANDIDATE_VERSION="$version" test/stress.sh\n' in rollback[bpos["stress_previous"]],
+              "the previous load limit runs the published image of the previous release")
+        for i in ("cluster_previous", "install_previous", "stress_previous"):
+            check("        continue-on-error: true\n" in rollback[bpos[i]] + "\n", f"{i} is information only (continue-on-error)")
     check(re.search(r'^      MAX_IN_FLIGHT: "32768"$', bjob, re.M) is not None, "MAX_IN_FLIGHT is set once, for both load limits")
 
     # each job: the upload, then the step that fails the job

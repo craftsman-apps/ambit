@@ -155,6 +155,8 @@ result success "a lost first try and a passed second try count as passed" abando
 result success "the same when the call ends cancelled" cancelled
 result success "the call passed: the jobs are not looked at" success d
 result skipped "a skipped call stays skipped" skipped
+result failure "a failed call stays a failure, also when no job of the list failed" failure
+result success "a caller of release-proof.yml adds its job name in front" abandoned "s/^attack-tests/proof \/ attack-tests/"
 result failure "a first try that ran and failed stays a failure" failure "s/first try${tab}cancelled${tab}0/first try${tab}failure${tab}9/"
 result abandoned "a first try that started a step (time limit) stays a failure" abandoned "s/first try${tab}cancelled${tab}0/first try${tab}cancelled${tab}5/"
 result abandoned "a failed second try" abandoned "s/second try${tab}success/second try${tab}failure/"

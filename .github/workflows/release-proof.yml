@@ -292,7 +292,7 @@ jobs:
   restarts:
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
     permissions: { contents: read }
     outputs:
       restarts: "${{ steps.restarts.outcome }}"
@@ -376,7 +376,8 @@ jobs:
   rollback:
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    # Above the sum of the step limits below: a step that hangs ends at its own limit, and the verdicts are still uploaded.
+    timeout-minutes: 200
     permissions: { contents: read }
     outputs:
       rollback: "${{ steps.rollback.outcome }}"
@@ -461,7 +462,7 @@ jobs:
         id: install_previous
         if: ${{ !cancelled() && steps.cluster_previous.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 30
+        timeout-minutes: 10
         run: .github/scripts/proof-previous.sh install "${PREVIOUS_TAG#v}" "$RUNNER_TEMP/previous-load"
       # The same suite and settings. AMBIT_CHART keeps the previous chart when the suite runs `helm upgrade ambit charts/ambit`,
       # and CANDIDATE_IMAGE is the published image that the installation already pulled.
@@ -469,7 +470,7 @@ jobs:
         id: stress_previous
         if: ${{ !cancelled() && steps.install_previous.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 45
+        timeout-minutes: 20
         env:
           AMBIT_CHART: ${{ runner.temp }}/previous-load/ambit
           OUT: ${{ runner.temp }}/stress-previous
@@ -639,6 +640,27 @@ jobs:
                 + " (" + .value.cpu_model + ")" end)' ambit-proven/summary.json >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$rc"
+      - name: The run fails when a suite failed, a job did not succeed or a file is missing
+        if: ${{ !cancelled() }}
+        env:
+          SUMMARY: ${{ steps.summary.outcome }}
+          MEASURE: ${{ needs.measure.result }}
+          RESTARTS: ${{ needs.restarts.result }}
+          ROLLBACK: ${{ needs.rollback.result }}
+        run: |
+          rc=0
+          [ "$SUMMARY" = success ] || { echo "::error::summary.json: at least one suite failed (see the step above and the job summary)"; rc=1; }
+          for j in "measure=$MEASURE" "restarts=$RESTARTS" "rollback=$ROLLBACK"; do
+            [ "${j#*=}" = success ] || { echo "::error::the ${j%=*} job ended with ${j#*=}"; rc=1; }
+          done
+          for f in runner.json runner-restarts.json runner-rollback.json; do
+            [ -s "ambit-proven/$f" ] || { echo "::error::ambit-proven/$f is missing"; rc=1; }
+          done
+          # The artifact is uploaded after this step, also when it fails: its summary.json must not say pass then.
+          if [ "$rc" != 0 ] && [ -f ambit-proven/summary.json ]; then
+            jq '.pass = false' ambit-proven/summary.json > "$RUNNER_TEMP/summary.json" && cp "$RUNNER_TEMP/summary.json" ambit-proven/summary.json
+          fi
+          exit "$rc"
       - name: ambit-proven-${{ needs.plan.outputs.sha }}
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -648,20 +670,3 @@ jobs:
           # release.yml reads this artifact at the tag, which can come days after this run.
           retention-days: 90
           if-no-files-found: error
-      - name: The run fails when a suite failed, a job did not succeed or a file is missing
-        if: ${{ !cancelled() }}
-        env:
-          SUMMARY: ${{ steps.summary.outcome }}
-          MEASURE: ${{ needs.measure.result }}
-          RESTARTS: ${{ needs.restarts.result }}
-          ROLLBACK: ${{ needs.rollback.result }}
-        run: |
-          [ "$SUMMARY" = success ] || { echo "::error::summary.json: at least one suite failed (see the step above and the job summary)"; exit 1; }
-          rc=0
-          for j in "measure=$MEASURE" "restarts=$RESTARTS" "rollback=$ROLLBACK"; do
-            [ "${j#*=}" = success ] || { echo "::error::the ${j%=*} job ended with ${j#*=}"; rc=1; }
-          done
-          for f in runner.json runner-restarts.json runner-rollback.json; do
-            [ -s "ambit-proven/$f" ] || { echo "::error::ambit-proven/$f is missing"; rc=1; }
-          done
-          exit "$rc"

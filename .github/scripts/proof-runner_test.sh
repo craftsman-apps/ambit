@@ -211,7 +211,7 @@ python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/
   { echo "FAIL: load_limit"; limits; exit 1; }
 rm "$d/suites/stress-previous.json"
 python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/dev/null || { echo "FAIL: a missing previous load limit is not a failure"; exit 1; }
-limits | grep -q '"previous": null' || { echo "FAIL: a missing previous load limit is not null"; limits; exit 1; }
+got=$(limits); [[ "$got" == *'"previous": null'* ]] || { echo "FAIL: a missing previous load limit is not null"; limits; exit 1; }
 echo "ok   summary.json shows the load limit and processor of both versions; a missing previous one is not a failure"
 
 echo "PASS proof-runner_test"

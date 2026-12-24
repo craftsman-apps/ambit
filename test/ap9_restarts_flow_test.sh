@@ -325,7 +325,7 @@ ap9_wait_records() { # wid hashes_file ws we: every started request is stored
   printf '%s\t%s\t%s\t%s\t0\t0\t0\ttrue\ttrue\t0\t0\n' "$wid" "$n" "$n" "$n" >> "$RAW/counts.tsv"
 }
 ap9_wait_extras() { # wid ws we console(true|false): current-format complete measurements
-  local wid=$1 hf="$RAW/hashes-$1.txt"
+  local wid=$1 hf; hf="$RAW/hashes-$(ap9_load_tag "$1").txt"
   case "$wid" in
     container-gateway)
       local end from
@@ -521,6 +521,16 @@ check "plustag: session prefixes use the sanitized stop tag" "$(printf '%s\n' "$
 check "plustag: load file names have no plus" \
   "$([[ -z "$(grep -E '/tmp/(out|err|stats|pid|hashes)-[^ ]*\+' "$STUB/state-plustag/load-calls.log" 2>/dev/null)" ]] && echo yes || echo no)" yes
 check "plustag: stop id in restarts.json is unchanged" "$(json_field "$STUB/out-plustag/restarts.json" stops.0.id)" "collector+clickhouse"
+
+# Every file under OUT goes into a workflow artifact, and the upload refuses names with " : < > | * ? CR LF. A stop
+# id with a colon (the default clickhouse:12m) must not reach a file name; here an invalid one, which needs no wait.
+rc=0
+run_restarts colon STOPS=clickhouse:xm || rc=$?
+check "colon: exit code 0" "$rc" 0
+check "colon: stop id in restarts.json is unchanged" "$(json_field "$STUB/out-colon/restarts.json" stops.0.id)" "clickhouse:xm"
+check_exists "colon: hash file of the stop" "$STUB/out-colon/raw/restarts/hashes-clickhouse-xm.txt"
+check "colon: no file name the artifact upload refuses" \
+  "$(find "$STUB/out-colon" -name $'*[":<>|*?\r\n]*' | wc -l | tr -d ' ')" 0
 
 # A failed stop whose id has such a character: the running during load is still ended and its calls are counted.
 rc=0

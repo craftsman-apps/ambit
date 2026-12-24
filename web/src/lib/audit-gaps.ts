@@ -6,7 +6,7 @@ const parts: Record<string, string> = { gateway: "A gateway", guard: "The guard"
 function why(g: AuditGap) {
   const part = parts[g.part] ?? "A part of Ambit";
   if (g.reason === "no-collector") return "No audit collector was ready.";
-  if (g.reason === "store-away") return "The audit collector stopped while ClickHouse was not ready.";
+  if (g.reason === "store-away") return "The audit collector stopped while ClickHouse was not ready, or shortly before or after that.";
   if (g.reason === "pod-lost") return `${part} disappeared without a clean end.`;
   return `${part} stopped without a clean end.`;
 }

@@ -6,7 +6,8 @@
 # has the id container-PART.
 AP9_RESTARTS_DEFAULT_STOPS="gateway guard collector clickhouse clickhouse:12m collector+clickhouse console controller kill:gateway kill:collector"
 
-# ap9_load_tag ID: the tag the restart load uses in its session header value and temporary file names. The gateway
+# ap9_load_tag ID: the tag the restart load uses in its session header value and file names (also the result files under
+# $OUT: the artifact upload refuses a colon and a few other characters). The gateway
 # records a session id only when it has the characters A-Z a-z 0-9 - _ .; every other character becomes "-".
 ap9_load_tag() {
   local t=$1
@@ -292,7 +293,7 @@ ap9_wait_extras() { # wid ws we console(true|false)
   local stable_req=${EXTRAS_STABLE:-90}
   local timeout=${EXTRAS_TIMEOUT:-$((DRAIN_TIMEOUT + 60))}
   local end=$((SECONDS + timeout))
-  local hf="$RAW/hashes-$wid.txt"
+  local hf; hf="$RAW/hashes-$(ap9_load_tag "$wid").txt"
   local pad=${MATCH_WINDOW_PAD_SECONDS:-600}
   local gap_sql="" matched_sql="" counts_sql="" console_sql="" out parsed err="" why=""
   if [[ -n "$ws" && -n "$we" ]]; then

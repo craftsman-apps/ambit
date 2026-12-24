@@ -20,6 +20,7 @@
 #   AMBIT_EXTRA_VALUES      extra values for this checkout's chart (for example another image tag)
 #   CRED_STEPS              "0" (upgrade and rollback), "1" (steps 1-3 on the installed chart) or "0 1" (default)
 #   CRED_INJECT_DUP         "1": step 0d copies one record from before the upgrade, and the duplicate check must fail (a check of the check)
+#   CRED_INJECT_WRITE       "1": step 0b writes one row into otel_logs as the user ambit, and the writer check must fail (a check of the check)
 set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
@@ -93,6 +94,25 @@ check_dups() { # check_dups LABEL: duplicates inside a restart window are printe
 wait_rows() { # wait_rows SINCE N: at least N gateway rows since SINCE, within 120 s
   wait_for 120 "[[ \$(gateway_rows '$1') -ge $2 ]]" || fail "$3: only $(gateway_rows "$1") of $2 gateway records reached ClickHouse in 120 s"
 }
+# collector_templates: the pod templates of the collector pods that exist now, comma separated
+collector_templates() { kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-otel-collector -o jsonpath='{range .items[*]}{.metadata.labels.pod-template-hash}{"\n"}{end}' | sort -u | paste -sd, -; }
+# old_collectors_gone TEMPLATES: no collector pod of these templates is left. A pod that is stopping still sends what it holds, for
+# as long as its stop time, and the rollout and wait_collectors do not wait for it.
+old_collectors_gone() {
+  local out end=$((SECONDS + 180))
+  while (( SECONDS < end )); do
+    out=$(kubectl -n "$NS" get pods -l "app.kubernetes.io/name=ambit-otel-collector,pod-template-hash in ($1)" -o name) && [[ -z "$out" ]] && return 0
+    sleep 2
+  done
+  return 1
+}
+# writers_since TIME: the users of the inserts into otel_logs that started after TIME. system.query_log.tables also lists the
+# tables a query only reads (the console's copy of calls reads otel_logs), so the written table comes from the query text.
+writers_since() {
+  ch "SYSTEM FLUSH LOGS" >/dev/null; sleep 8; ch "SYSTEM FLUSH LOGS" >/dev/null
+  ch "SELECT DISTINCT user FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND replaceRegexpAll(extract(query, '(?i)INSERT[[:space:]]+INTO[[:space:]]+([^[:space:](]+)'), '[^A-Za-z0-9_.]', '') IN ('otel.otel_logs', 'otel_logs') AND query_start_time_microseconds > toDateTime64('$1', 6, 'UTC') ORDER BY user" | tr '\n' ' '
+}
+ch_now() { ch "SELECT toString(now64(6, 'UTC'))"; }
 send_n() { local i; for i in $(seq 1 "$1"); do req >/dev/null; sleep 0.2; done; }
 
 if want 0; then
@@ -134,6 +154,7 @@ pass "0a release $PREV installed with evidence on; $before gateway records are i
 ( while true; do req >> "$W/codes"; echo >> "$W/codes"; sleep 0.5; done ) &
 TRAFFIC=$!
 T1=$(utc); sleep 1
+old=$(collector_templates)
 win_open
 helm upgrade ambit charts/ambit -n "$NS" "${NEW[@]}" --wait --timeout 10m >/dev/null || fail "0b helm upgrade to this chart"
 kubectl -n "$NS" rollout status deploy/ambit-otel-collector --timeout=300s >/dev/null || fail "0b the collector is not ready after the upgrade"
@@ -163,11 +184,12 @@ check_dups "0b"
 after=$(gateway_rows "$T2")
 during=$(ch "SELECT count() FROM otel.otel_logs WHERE ServiceName = 'ambit' AND Timestamp >= '$T1' AND Timestamp < '$T2'")  # reported, not asserted: a record of an old sender that meets the new collector is refused
 pass "0b $kept of the $before records from before the upgrade are kept; none of them is twice; $during records while the upgrade ran, $after records since it finished ($ok of $served requests in the traffic loop got an answer; a record of an old gateway pod that is refused during the change is counted, see 1)"
-# who writes now
-ch "SYSTEM FLUSH LOGS" >/dev/null
-sleep 8; ch "SYSTEM FLUSH LOGS" >/dev/null
-writers=$(ch "SELECT DISTINCT user FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND arrayExists(t -> t LIKE '%otel_logs', tables) AND event_time > now() - INTERVAL 20 SECOND ORDER BY user" | tr '\n' ' ')
-[[ "$writers" == "ambit_collector " ]] || fail "0b the users that wrote into otel_logs in the last 20 seconds: '$writers' (want only ambit_collector)"
+# who writes now: inserts that start after the last collector pod of before the upgrade is gone
+old_collectors_gone "$old" || fail "0b a collector pod of before the upgrade is still there after 180 s"
+since=$(ch_now); send_n 10
+if [[ "${CRED_INJECT_WRITE:-}" == 1 ]]; then ch "INSERT INTO otel.otel_logs (Timestamp, ServiceName, Body) VALUES (now64(9), 'cred-inject', 'a write by ambit')" >/dev/null; fi
+writers=$(writers_since "$since")
+[[ "$writers" == "ambit_collector " ]] || fail "0b the users that wrote into otel_logs after the old collector was gone: '$writers' (want only ambit_collector)"
 pass "0b the collector writes as ambit_collector; no other user inserts into otel_logs"
 nov=$(ch "SELECT count() FROM system.tables WHERE database = 'otel' AND engine = 'MaterializedView' AND position(create_table_query, 'SQL SECURITY DEFINER') = 0")
 tot=$(ch "SELECT count() FROM system.tables WHERE database = 'otel' AND engine = 'MaterializedView'")
@@ -183,6 +205,7 @@ check_dups "0b after the new calls"
 kubectl -n "$NS" scale deployment ambit-controller --replicas=0 >/dev/null
 kubectl -n "$NS" wait --for=delete pod -l app.kubernetes.io/name=ambit-controller --timeout=120s >/dev/null
 kubectl -n "$NS" delete agentgatewaypolicy ambit-access-log --ignore-not-found >/dev/null
+old=$(collector_templates)
 win_open
 command helm rollback ambit "$prev_rev" -n "$NS" --wait --timeout 8m >/dev/null || fail "0c helm rollback to $PREV"
 kubectl -n "$NS" rollout status deploy/ambit-otel-collector --timeout=300s >/dev/null || fail "0c the old collector is not ready after the rollback"
@@ -191,8 +214,9 @@ win_close 0c
 T3=$(utc); sleep 2; send_n 15
 wait_rows "$T3" 15 "0c rolled back to $PREV"
 check_dups "0c after the rollback"
-ch "SYSTEM FLUSH LOGS" >/dev/null; sleep 8; ch "SYSTEM FLUSH LOGS" >/dev/null
-writers=$(ch "SELECT DISTINCT user FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND arrayExists(t -> t LIKE '%otel_logs', tables) AND event_time > now() - INTERVAL 20 SECOND ORDER BY user" | tr '\n' ' ')
+old_collectors_gone "$old" || fail "0c a collector pod of before the rollback is still there after 180 s"
+since=$(ch_now); send_n 10
+writers=$(writers_since "$since")
 [[ "$writers" == "ambit " ]] || fail "0c after the rollback the users that wrote into otel_logs: '$writers' (want ambit)"
 [[ $(ch "SELECT count() FROM system.users WHERE name = 'ambit_collector'") == 1 ]] || fail "0c the user ambit_collector is gone after the rollback (it stays, unused)"
 nov=$(ch "SELECT count() FROM system.tables WHERE database = 'otel' AND engine = 'MaterializedView' AND position(create_table_query, 'SQL SECURITY DEFINER') = 0")

@@ -51,7 +51,7 @@
 #   are allowed only from the last seconds: every lost request must have been dispatched within 2 s before the
 #   container ended (its finishedAt time from the Pod status; whole seconds, so 1 s tolerance applies on both
 #   sides: age -1 s to 3 s), and exactly one audit-gap record (ambit.kind = audit-gap, docs/audit.md) for the killed
-#   part with reason unclean-stop must have a valid range near end-2 s/end and cover every lost record. The JSON
+#   part with reason unclean-stop must have a valid range near end-3 s/end and cover every lost record. The JSON
 #   fields are planned, container_ended, kill_window_seconds, kill_recency_*, lost_records_*_kill_window,
 #   gap_*, and the matched hashes are queried per kill window to name the lost hashes.
 # Console records (issue 394): during a planned console stop a small load on the host calls GET /api/keys without a
@@ -376,7 +376,8 @@ ap9_time_sql() { python3 -c 'import datetime; print(datetime.datetime.now(dateti
 # collect_window_hashes WID: concatenate the session hash files of the window's started loads (from stats.tsv) into
 # $RAW/hashes-WID.txt. The hashes are the ones of the requests actually dispatched by the load tool.
 collect_window_hashes() {
-  local wid=$1 out="$RAW/hashes-$1.txt" sf hf
+  local wid=$1 out sf hf
+  out="$RAW/hashes-$(ap9_load_tag "$1").txt"
   : > "$out"
   while IFS= read -r sf; do
     [[ -n "$sf" ]] || continue
@@ -387,7 +388,8 @@ collect_window_hashes() {
 # write_incomplete_counts WID: a counts row marked incomplete (used when the stop itself failed and no drained count
 # is meaningful); the writer reports the stop error and incomplete_counts with pass false.
 write_incomplete_counts() {
-  local wid=$1 hfile="$RAW/hashes-$1.txt" cnt=0
+  local wid=$1 hfile cnt=0
+  hfile="$RAW/hashes-$(ap9_load_tag "$1").txt"
   [[ -s "$hfile" ]] && cnt=$(wc -l < "$hfile" | tr -d ' ')
   printf '%s\t%s\t\t\t\t\t\tfalse\tfalse\t0\t0\n' "$wid" "$cnt" >> "$RAW/counts.tsv"
   echo "  $wid: audit count incomplete (the stop failed)"
@@ -572,7 +574,7 @@ if [[ -z "$quiet_error" ]]; then
         [[ "$method" == crictl-kill ]] && old_restarts=$(ap9_restarts "$pod" || echo 0)
       fi
       window_started=$(ap9_time_sql)
-      if $measure_console; then start_console_load "$RAW/console-load-$id.txt"; console_started=true; fi
+      if $measure_console; then start_console_load "$RAW/console-load-$stop_tag.txt"; console_started=true; fi
       if ! start_load_tag llm "$id-during-llm" "$runid"; then STOP_ERROR="could not start the during load for $id ($comp)"; fi
     fi
     if [[ -z "$STOP_ERROR" ]]; then
@@ -690,16 +692,16 @@ if [[ -z "$quiet_error" ]]; then
     fi
     if $console_started; then
       stop_console_load
-      if [[ -f "$RAW/console-load-$id.txt" ]]; then
-        console_sent=$(wc -l < "$RAW/console-load-$id.txt" | tr -d ' ')
-        console_answered=$(awk -F'\t' '$2=="401"{n++} END{print n+0}' "$RAW/console-load-$id.txt")
+      if [[ -f "$RAW/console-load-$stop_tag.txt" ]]; then
+        console_sent=$(wc -l < "$RAW/console-load-$stop_tag.txt" | tr -d ' ')
+        console_answered=$(awk -F'\t' '$2=="401"{n++} END{print n+0}' "$RAW/console-load-$stop_tag.txt")
         if [[ -n "$stop_started_sql" ]]; then
-          console_before=$(awk -F'\t' -v s="$stop_started_sql" '$2=="401" && $1 < s {n++} END{print n+0}' "$RAW/console-load-$id.txt")
+          console_before=$(awk -F'\t' -v s="$stop_started_sql" '$2=="401" && $1 < s {n++} END{print n+0}' "$RAW/console-load-$stop_tag.txt")
         else
           console_before=0
         fi
         if [[ -n "$ready_sql" ]]; then
-          console_after=$(awk -F'\t' -v r="$ready_sql" '$2=="401" && $1 >= r {n++} END{print n+0}' "$RAW/console-load-$id.txt")
+          console_after=$(awk -F'\t' -v r="$ready_sql" '$2=="401" && $1 >= r {n++} END{print n+0}' "$RAW/console-load-$stop_tag.txt")
         else
           console_after=0
         fi
@@ -716,7 +718,7 @@ if [[ -z "$quiet_error" ]]; then
       write_incomplete_counts "$id"
       break
     fi
-    ap9_wait_records "$id" "$RAW/hashes-$id.txt" "$window_started" "$window_ended"
+    ap9_wait_records "$id" "$RAW/hashes-$stop_tag.txt" "$window_started" "$window_ended"
     if declare -F ap9_wait_extras >/dev/null 2>&1; then
       ap9_wait_extras "$id" "$window_started" "$window_ended" "$console_started"
     fi

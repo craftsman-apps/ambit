@@ -88,7 +88,8 @@ kind is decided by the tag number, so the number is a release decision.
    breaking-point suite (job `measure`). At the same time the job `restarts` upgrades its own cluster the same way and runs the
    restart suite, and the job `rollback` runs the rollback to the previous release. After it has uploaded the rollback result,
    the job `rollback` also runs the breaking-point suite for the candidate and for the previous release on the same machine,
-   for information only: it never fails the run, and it is not comparable with `stress.json`, because it starts from fresh
+   for information only: a load limit that cannot be measured never fails the run (a runner that is lost during this part
+   does, and then "Re-run failed jobs" is needed). It is not comparable with `stress.json`, because it starts from fresh
    clusters. Each of the three jobs uploads its results and then fails when a suite of it failed. Find the cause of a
    failed suite before you use "Re-run failed jobs"; without a finding, re-run only for a problem of the GitHub machine.
    When GitHub gave no macOS machine for the first try of the attack tests, "Re-run failed jobs" is needed, also when the

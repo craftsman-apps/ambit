@@ -18,8 +18,9 @@ name: release-proof
 #   - restarts: the previous release, `ambit upgrade`, then test/restarts.sh on the upgraded candidate.
 #   - rollback: test/rollback.sh on a fresh cluster, and the upload of its verdict; then, for information, test/stress.sh
 #     for the candidate and for the previous release on this one machine (suites/stress-compare.json and
-#     suites/stress-previous.json, artifact proof-load-limit). The pair never fails the run. It starts from fresh clusters,
-#     so it is not comparable with suites/stress.json.
+#     suites/stress-previous.json, artifact proof-load-limit). A load limit that cannot be measured never fails the run; a
+#     runner that is lost during the pair does, and then "re-run failed jobs" is needed. The pair starts from fresh
+#     clusters, so it is not comparable with suites/stress.json.
 #   Each job uploads its own files and then fails when one of its suites failed, so that "rerun failed jobs" repeats only
 #   that job. A pass=false is always investigated first; a rerun without a finding is only for a GitHub machine problem.
 #     With measure_only (a dispatch only) the run does only plan, measure, restarts, rollback and collect, under the name
@@ -394,8 +395,9 @@ jobs:
 
   # Rollback to the previous release, and after its verdict is uploaded, the pair of load limits: test/stress.sh of the
   # candidate and of the previous release on this one machine, with the same settings, each on a fresh cluster. About 40
-  # minutes, the shortest of the three jobs with a cluster: that is why the pair is here. The pair is information only, so none
-  # of its steps can fail the job, and it has its own artifact. The check of the candidate's breaking point is in the job
+  # minutes, the shortest of the three jobs with a cluster: that is why the pair is here. The pair is information only: none of
+  # its steps can fail the job, and it has its own artifact. A runner that is lost during the pair, or the time limit of the
+  # job, still ends the job red. The check of the candidate's breaking point is in the job
   # measure; the pair starts from fresh clusters, so its numbers are not comparable with suites/stress.json.
   rollback:
     needs: plan

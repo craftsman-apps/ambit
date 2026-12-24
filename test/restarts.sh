@@ -50,8 +50,10 @@
 # Kills: kill:gateway and kill:collector SIGKILL the first container through crictl (as test/step12.sh). Lost records
 #   are allowed only from the last seconds: every lost request must have been dispatched within 2 s before the
 #   container ended (its finishedAt time from the Pod status; whole seconds, so 1 s tolerance applies on both
-#   sides: age -1 s to 3 s), and exactly one audit-gap record (ambit.kind = audit-gap, docs/audit.md) for the killed
-#   part with reason unclean-stop must have a valid range near end-3 s/end and cover every lost record. The JSON
+#   sides: age -1 s to 3 s; for the collector a request dispatched after the end is also allowed until the new
+#   container was ready, container_ready), and exactly one audit-gap record (ambit.kind = audit-gap, docs/audit.md) for
+#   the killed part with reason unclean-stop must have a valid range near end-3 s/end (collector: up to 3 s after
+#   container_ready) and cover every lost record. The JSON
 #   fields are planned, container_ended, kill_window_seconds, kill_recency_*, lost_records_*_kill_window,
 #   gap_*, and the matched hashes are queried per kill window to name the lost hashes.
 # Console records (issue 394): during a planned console stop a small load on the host calls GET /api/keys without a
@@ -79,7 +81,7 @@
 # (null), candidate {chart_version,commit,image}, settings, machine {hostname,runner,os,kernel,arch,cpu_model,
 # cpu_cores,memory_bytes,kind_version,kubernetes_version}, started, finished. Suite fields: quiet{...}, stops[]{id,
 # kind,planned,method,target,pod,run_id,window_started,window_ended,error,stop_started,ready_after_seconds,
-# container_ended,away_seconds,calls_sent,calls_skipped,completed,errors,answered,not_answered,statuses,
+# container_ended,container_ready,away_seconds,calls_sent,calls_skipped,completed,errors,answered,not_answered,statuses,
 # dispatched_session_hashes,records_stored,records_distinct,duplicate_records,duplicate_hashes,missing_records,
 # lost_records,not_connected_requests,not_connected_without_record,unanswered_requests,unanswered_without_record,extra_distinct_records,extra_records,
 # lost_answered_records,unrelated_session_rows,count_confirmed,
@@ -405,8 +407,8 @@ update_stop_row() {
 import sys
 path = sys.argv[1]
 vals = [x.replace("\t", " ").replace("\n", " ") for x in sys.argv[2:]]
-vals = (vals + [""] * 16)[:16]
-wid, method, comp, runid, ss, ra, pod, ws, we, err, ce, away, cs, ca, cb, caf = vals
+vals = (vals + [""] * 17)[:17]
+wid, method, comp, runid, ss, ra, pod, ws, we, err, ce, away, cs, ca, cb, caf, cr = vals
 try:
     lines = [x for x in open(path).read().splitlines() if x.strip()]
 except OSError:
@@ -416,14 +418,14 @@ done = False
 for line in lines:
     cols = line.split("\t")
     if len(cols) >= 2 and cols[0] == wid and cols[1] == "stop":
-        cols = (cols + [""] * 17)[:17]
-        cols[2:17] = [method, comp, runid, ss, ra, pod, ws, we, err, ce, away, cs, ca, cb, caf]
+        cols = (cols + [""] * 18)[:18]
+        cols[2:18] = [method, comp, runid, ss, ra, pod, ws, we, err, ce, away, cs, ca, cb, caf, cr]
         out.append("\t".join(cols))
         done = True
     else:
         out.append(line)
 if not done:
-    out.append("\t".join([wid, "stop", method, comp, runid, ss, ra, pod, ws, we, err, ce, away, cs, ca, cb, caf]))
+    out.append("\t".join([wid, "stop", method, comp, runid, ss, ra, pod, ws, we, err, ce, away, cs, ca, cb, caf, cr]))
 open(path, "w").write("\n".join(out) + "\n")
 PY
 }
@@ -556,7 +558,7 @@ if [[ -z "$quiet_error" ]]; then
     runid="${PREFIX}-${stop_tag}"
     echo "=== stop $id ($method on $comp)"
     window_started=""; stop_started=""; ready_after=""; ready_pod=""; pod=""; old_uid=""; old_uids=""; old_restarts=0
-    container_ended=""; stop_away=""; console_sent=""; console_answered=""; console_before=""; console_after=""
+    container_ended=""; container_ready=""; stop_away=""; console_sent=""; console_answered=""; console_before=""; console_after=""
     console_started=false; stop_started_sql=""; ready_sql=""
     if [[ -z "$STOP_ERROR" ]]; then
       if ! prepare_mcp_try; then STOP_ERROR="no MCP session through the gateway before the stop"; fi
@@ -604,6 +606,7 @@ if [[ -z "$quiet_error" ]]; then
           STOP_ERROR="crictl kill on $pod failed"
         elif ap9_wait_restarted "$pod" "$old_restarts" "$READY_TIMEOUT"; then
           ready_pod=$pod
+          container_ready=$(ap9_time_sql) # the new container: a lost call later than this is not from the kill
           container_ended=$(ap9_container_ended "$pod" || true)
           [[ -n "$container_ended" ]] || STOP_ERROR="container end time of $pod was not recorded after the kill"
         else
@@ -715,7 +718,7 @@ if [[ -z "$quiet_error" ]]; then
     fi
     window_ended=$(ap9_time_sql)
     [[ -n "$window_started" ]] || window_started=$window_ended
-    update_stop_row "$id" "$method" "$comp" "$runid" "$stop_started" "$ready_after" "$ready_pod" "$window_started" "$window_ended" "$STOP_ERROR" "$container_ended" "$stop_away" "$console_sent" "$console_answered" "$console_before" "$console_after"
+    update_stop_row "$id" "$method" "$comp" "$runid" "$stop_started" "$ready_after" "$ready_pod" "$window_started" "$window_ended" "$STOP_ERROR" "$container_ended" "$stop_away" "$console_sent" "$console_answered" "$console_before" "$console_after" "$container_ready"
     collect_window_hashes "$id"
     if [[ -n "$STOP_ERROR" ]]; then
       echo "  $id: STOP FAILED: $STOP_ERROR" | tee -a "$RAW/summary.log"

@@ -115,7 +115,7 @@ for i in 1 2 3; do ask "$USER02_KEY" nvidia/nemotron-3.5-lightning:free | cut -c
 
 The first call ends with `HTTP 200`. It costs more than the limit of $0.001 for one person, so the second and third calls are refused with `HTTP 429`. Ambit checks the total before a request and adds the cost after the answer. A call that starts while the person is under the limit finishes and is charged in full.
 
-The headers of a refused request tell the client how long to wait. `retry-after` is the number of seconds until midnight UTC:
+A refused request says how long to wait, in the message and in the `retry-after` header. For a daily limit this is the time until midnight UTC:
 
 ```sh
 curl -s -i http://llm.localtest.me:8080/v1/chat/completions -H "Authorization: Bearer $USER02_KEY" -H 'Content-Type: application/json' \
@@ -129,19 +129,39 @@ HTTP/1.1 429 Too Many Requests
 retry-after: 56493
 content-type: application/json
 
-{"error":{"code":"budget_exceeded","message":"A Budget limit was reached: a request or spending limit per minute or per day, for you or for your group. Try again after the number of seconds in the Retry-After header.","type":"insufficient_quota"}}
+{"error":{"code":"budget_exceeded","message":"A Budget limit was reached: a request or spending limit per minute, day, week or month, for you or for your group. Try again in about 16 hours (56493 seconds).","type":"insufficient_quota"}}
 ```
 
-Use `retry-after` to know when the limit ends: the seconds to midnight UTC for a daily limit, to the next minute for a per-minute limit alone. The gateway sends no `x-ratelimit-*` headers.
+Use `retry-after` to know when the limit ends: the seconds to midnight UTC for a daily limit, to the next minute for a per-minute limit alone, to the next Monday or the next 1st for a [week or month limit](../budgets.md#week-and-month-limits). The gateway sends no `x-ratelimit-*` headers.
 
 ## See the use in the console
 
-Open **Budgets** as an admin. Each budget shows today's requests or dollars, for the group and for each person, and the time the counters restart. A refused request is recorded in **Audit** like any other call.
+Open **Budgets** as an admin. Each budget shows one line for each limit: what is used, the percent and the time when the limit resets, for the group and for each person ([The Budgets page](../budgets.md#the-budgets-page)). A refused request is recorded in **Audit** like any other call.
 
 You can also see the same numbers with the console API, signed in as an admin: `GET /api/budgets`.
+
+## Get a message before a limit is reached
+
+Turn on [notifications](../notifications.md) and set `alertAtPercent` on the Budget (1 to 3 different whole numbers from 1 to 100; without it, 80 and 100). When a group limit of the day, week or month window passes 80 % or 100 %, the webhook gets one message: `budget_warning` below 100 % and `budget_reached` at 100 %. Person limits and per-minute limits are not watched.
+
+```yaml
+spec:
+  group: engineering
+  groupRequestsPerDay: 5
+  alertAtPercent: [80, 100]
+```
+
+The message looks like this and names the Budget, the percentage and the limit, never a person, an email or an amount:
+
+```json
+{"text":"Budget engineering: 80% of the group's request limit for today is used. The day ends 2026-12-20 00:00 UTC.","event":"budget_warning","time":"2026-12-19T10:02:11Z","count":1,"link":"https://console.example.com/budgets","budget":"engineering","percent":80,"limit":"group:requests:day"}
+```
+
+A message comes up to about a minute after the threshold is passed, and answers that are already running can still go over the limit. What was sent is kept in `Budget.status.alerts`, so a restart of the console does not send it again; a console that stops between the write and the send loses that message (this is accepted). Do not put a person's name in the name of a Budget: the name is in the message on a channel other people read. See [Budgets](../budgets.md#alerts-when-a-limit-is-reached) for the changes in the middle of a window and for the counter store metric.
 
 ## Related
 
 - [Budgets](../budgets.md): what is counted, streams, models without a price, and how prices are kept up to date.
 - [Different models for different teams](models-per-team.md): the groups and models used here.
 - [Alerts](../alerts.md): alerts for the budget store.
+- [Notifications](../notifications.md): webhook messages and `notifications.events`.

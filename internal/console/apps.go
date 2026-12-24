@@ -74,6 +74,16 @@ func appView(x v1.Connection) AppView {
 	return v
 }
 
+// appViewIn is the view of an app as the Apps table and the App page show it, which needs the servers.
+func (c *Catalog) appViewIn(x v1.Connection, servers []v1.Server) AppView {
+	v := appView(x)
+	v.Preset, v.NewerPreset, v.Bound = x.Annotations[presetKey], c.newerPreset(x, servers), x.Spec.ServerURL != ""
+	if urls := serverURLs(x.Name, servers); !v.Bound && len(urls) == 1 {
+		v.BindTo = urls[0]
+	}
+	return v
+}
+
 func (c *Catalog) listApps(w http.ResponseWriter, r *http.Request, _ Session) {
 	var l v1.ConnectionList
 	if err := c.Client.List(r.Context(), &l, client.InNamespace(c.Namespace)); err != nil {
@@ -88,12 +98,7 @@ func (c *Catalog) listApps(w http.ResponseWriter, r *http.Request, _ Session) {
 	sort.Slice(l.Items, func(i, j int) bool { return l.Items[i].Name < l.Items[j].Name })
 	out := []AppView{}
 	for _, x := range l.Items {
-		v := appView(x)
-		v.Preset, v.NewerPreset, v.Bound = x.Annotations[presetKey], c.newerPreset(x, servers.Items), x.Spec.ServerURL != ""
-		if urls := serverURLs(x.Name, servers.Items); !v.Bound && len(urls) == 1 {
-			v.BindTo = urls[0]
-		}
-		out = append(out, v)
+		out = append(out, c.appViewIn(x, servers.Items))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"callbackURL": c.callbackURL(), "apps": out})
 }
@@ -119,8 +124,11 @@ func checkAppWith(in AppInput, testHosts bool) error {
 		if u == "" && label == "revocation URL" {
 			continue
 		}
+		if hasUserInfo(u) {
+			return fmt.Errorf("the %s "+noUserInfo, label)
+		}
 		if !validURL(u) {
-			return fmt.Errorf("the %s must look like https://host/path, without a query string or fragment", label)
+			return fmt.Errorf("the %s must look like https://host/path, without a query string or fragment."+asciiOnly, label)
 		}
 		if strings.HasPrefix(u, "http://") && !plainHTTPOK(u) && !(testHosts && testHost(u)) {
 			return fmt.Errorf("the %s must use https: the client secret and users' tokens travel over it", label)

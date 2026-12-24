@@ -6,7 +6,7 @@ description: An optional public MCP address for hosted agents such as Copilot St
 
 # The public front door
 
-> **Experimental in 0.9.x.** The front door, its Helm values (`frontDoor.*`), its routes and its audit field may change in a later release, with an upgrade note. They never change silently inside 0.9.x.
+> **Experimental in 0.10.x.** The front door, its Helm values (`frontDoor.*`), its routes and its audit field may change in a later release, with an upgrade note. They never change silently inside 0.10.x.
 
 Hosted agents such as Grok Bot, Copilot Studio, AWS AgentCore and Cloudflare Agents run on the internet, not on your
 company network. They cannot reach the Ambit gateway of your company. The front door is a **second, public gateway**
@@ -152,8 +152,8 @@ proxy, where the real address is known, and raise the limits of this chart so th
 all callers share one address: the limits count them together. With `proxyProtocol` and a balancer that does not send the header, every
 connection is refused. Check once after install.
 
-**Check the address once.** Call the front door from a machine whose public address you know, then read the record in Audit (`client.address`) or in
-ClickHouse (`LogAttributes['client.address']`). For the sign-in host, open a sign-in from that machine, and read `ambit-auth`'s log:
+**Check the address once.** Call the front door from a machine whose public address you know, then read the stored record in
+ClickHouse (`LogAttributes['client.address']`). Audit does not show that address for a gateway call with a valid credential. For the sign-in host, open a sign-in from that machine, and read `ambit-auth`'s log:
 `kubectl -n ambit-system logs deploy/ambit-auth | grep "no client address"` must print nothing (the line appears when a request reaches it without
 the Gateway's header: then the limits count every caller together).
 
@@ -213,7 +213,7 @@ an MCP request that way). The first two limits are per minute (a fixed window th
      a call that now belongs to the **bearer** bucket meets a bucket the service does not know yet, and the service applies no per-address limit to it (the per-credential and per-pod limits still apply, and
      so does authentication). The same holds for every bucket that a release adds. If that matters, upgrade at a quiet time.
 - **Why 1,200 a minute (the default of the bearer bucket).** *Measured on kind:* one interaction of a person with a platform's MCP client (`initialize`, `notifications/initialized`, `tools/list`, three
-  tool calls, the end of the session) is **7 requests**; a client that also opens the event stream sends one more. With the default limit one address sent 1,205 requests (173 interactions, four at a time, in 16 seconds): 1,200 passed, every one with a success status, and the rest got 429, which is 171 whole interactions a minute
+  tool calls, the end of the session) is **7 requests**; a client that also asks for the event stream sends one or a few more (it gets 405, see [MCP versions](mcp-gateway.md#mcp-versions)), and a client that tries a newer MCP version first sends one or a few more. With the default limit one address sent 1,205 requests (173 interactions, four at a time, in 16 seconds): 1,200 passed, every one with a success status, and the rest got 429, which is 171 whole interactions a minute
   (`limits.py` mode `nat`, check 19; the kind cluster is not the limit: the bucket is). The number comes from this: 1,200 a minute is 20 a second, 171 interactions a minute. A person who works with a platform starts an interaction about every 20 seconds at
   most (three a minute, 21 requests: this is the one assumption in the number); so one address serves about **57 people who work at the same time**, and a platform that calls from four addresses serves four times as many. It is 10 times the key limit, which is
   the smallest step that is not a guess about one customer; it is 10 % of what one gateway pod handles after authentication (200 a second), so one address cannot take a pod. Raise it
@@ -242,9 +242,9 @@ an MCP request that way). The first two limits are per minute (a fixed window th
   400, and the front door refuses every request with 400 until Valkey is back (and for a few seconds after, while the service reconnects), whatever `failureMode` says. If Valkey is slow
   instead of failed, the check waits 2 seconds and then follows `failureMode`.
 - **A full Valkey.** The bundled Valkey may use `limits.valkey.maxMemory` (96mb) and then removes the keys that expire soonest
-  (`limits.valkey.maxMemoryPolicy: volatile-ttl`): the minute counters and the OAuth sign-in tickets go before the day budget
-  counters. **During a flood that fills Valkey, the minute rate limits can restart early**: a caller whose counter for the
-  current minute was removed gets a full minute's limit again. The day budgets keep their counts. With `noeviction`, Valkey
+  (`limits.valkey.maxMemoryPolicy: volatile-ttl`): keys go in the order in which they end, so the minute counters and the
+  OAuth sign-in tickets go before the budget counters. **During a flood that fills Valkey, the minute rate limits can restart early**: a caller whose counter for the
+  current minute was removed gets a full minute's limit again. The day budgets keep their counts, because a flood is made of keys that end sooner. With `noeviction`, Valkey
   refuses new writes when it is full, and the front door refuses every request with 400, as when Valkey is down.
 - **A flood is still read by the limiter.** Every request, also one that is already over its limit, costs one call to the
   ratelimit service and one operation in Valkey. The limit makes a flood cheap for the gateway pods and for the MCP servers,
@@ -352,7 +352,7 @@ account**):
 
 ## Public API (experimental)
 
-What this feature adds, all of it experimental in 0.9.x:
+What this feature adds, all of it experimental in 0.10.x:
 
 - Helm values `frontDoor.*` (all off or empty by default).
 - The field `Server.spec.frontDoor` (`enabled`, `acceptUnmaskedServerMessages`) and the `Ready` reasons

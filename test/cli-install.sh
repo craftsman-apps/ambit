@@ -9,13 +9,13 @@
 # cluster (k3s in CI) whose context must be CLI_CONTEXT. The script prints the target and refuses any context
 # other than the expected one; it never uses the kind cluster `ambit`.
 # Runs in CI (CI=true), or on a developer machine with CLI_INSTALL_LOCAL=yes under the kind lock:
-#   lockf /tmp/ambit-kind.lock env CLI_INSTALL_LOCAL=yes CLI_ARCHIVES=<console image archive> test/cli-install.sh
+#   lockf -k /tmp/ambit-kind.lock env CLI_INSTALL_LOCAL=yes CLI_ARCHIVES=<console image archive> test/cli-install.sh
 # Needs bin/ambit built with -tags dev, kind (for a kind target), kubectl and helm; charts/ambit/charts filled
 # (helm dependency build charts/ambit). CLI_ARCHIVES: image archives to load into kind (the branch image).
 # CLI_CONSOLE_IMAGE: the console image as repository:tag (default ambit-console:dev, never pulled).
 set -euo pipefail
 [[ "${CI:-}" == true || "${CLI_INSTALL_LOCAL:-}" == yes ]] || {
-  echo "test/cli-install.sh creates a cluster: run it in CI, or set CLI_INSTALL_LOCAL=yes under lockf /tmp/ambit-kind.lock" >&2; exit 2; }
+  echo "test/cli-install.sh creates a cluster: run it in CI, or set CLI_INSTALL_LOCAL=yes under lockf -k /tmp/ambit-kind.lock" >&2; exit 2; }
 cd "$(dirname "$0")/.."
 W=$(mktemp -d)
 AMBIT=$PWD/bin/ambit
@@ -85,7 +85,7 @@ rc=0; "${A[@]}" install "${VALUES[@]}" --chart-dir charts --yes > "$W/install2.l
 pass "2 a second ambit install refuses: use ambit upgrade"
 
 # 2a · a model call through the gateway: the test model, a rule, a token from Dex, a chat completion (CI only:
-# the token needs the bootstrap admin password from its Secret)
+# the token needs the bootstrap admin password, which `ambit admin reset-password` makes)
 if [[ ${CI:-} == true ]]; then
   kubectl -n "$NS" apply -f deploy/local/test-model.yaml >/dev/null
   kubectl -n "$NS" apply -f - >/dev/null <<'YAML'
@@ -97,7 +97,11 @@ YAML
   kubectl -n "$NS" wait --for=condition=Ready model/local-test accessrule/everyone-test --timeout=180s >/dev/null || fail "2a model or rule not Ready"
   kubectl -n "$NS" port-forward svc/ambit 18080:8080 >/dev/null 2>&1 & PF=$!
   { set +x; } 2>/dev/null
-  PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+  # No terminal: ambit install made no password. The reset makes one and stores only its hash.
+  PW=$("${A[@]}" -n "$NS" admin reset-password --yes | tail -n 1)
+  [[ ${#PW} -eq 24 ]] || fail "2a ambit admin reset-password did not print a password"
+  keys=$(kubectl -n "$NS" get secret ambit-initial-admin -o go-template='{{range $k, $v := .data}}{{$k}} {{end}}')
+  [[ "$keys" == "email hash " ]] || fail "2a the Secret ambit-initial-admin should hold email and hash only, it holds: $keys"
   # Right after the install the port-forward and Dex may not answer yet (seen as an empty answer in CI run 47394475972,
   # 16 s after the workloads were ready). A port-forward ends when its first connection is refused, so it is started again
   # when it is gone. Ask until a token comes, for 60 s at most (each request 5 s at most), and show the last answer if none does.
@@ -174,10 +178,12 @@ if [[ -n ${CLI_PREVIOUS:-} ]]; then
   kubectl delete validatingadmissionpolicybinding safe-upgrades.gateway.networking.k8s.io validatingadmissionpolicy safe-upgrades.gateway.networking.k8s.io --ignore-not-found >/dev/null || fail "5 delete the Gateway API upgrade policy"
   kubectl get crd -o name | grep 'gateway.networking.k8s.io$' | xargs -r kubectl delete --wait >/dev/null || fail "5 delete the kept Gateway API CRDs"
   R=https://github.com/craftsman-apps/ambit/releases/download/v$CLI_PREVIOUS
-  curl -fsSL "$R/crds.yaml" -o "$W/crds.yaml" && curl -fsSL "$R/quickstart.yaml" -o "$W/quickstart-prev.yaml" || fail "5 download v$CLI_PREVIOUS"
+  curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "$R/crds.yaml" -o "$W/crds.yaml" && curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "$R/quickstart.yaml" -o "$W/quickstart-prev.yaml" || fail "5 download v$CLI_PREVIOUS"
   kubectl apply --server-side --force-conflicts -f "$W/crds.yaml" >/dev/null
-  helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version "$CLI_PREVIOUS" -n "$NS" --create-namespace --wait >/dev/null || fail "5 helm install ambit-crds $CLI_PREVIOUS"
-  helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version "$CLI_PREVIOUS" -n "$NS" -f "$W/quickstart-prev.yaml" --wait --timeout 10m >/dev/null || fail "5 helm install ambit $CLI_PREVIOUS"
+  .github/scripts/retry-network.sh "helm pull ambit-crds $CLI_PREVIOUS" helm pull oci://ghcr.io/craftsman-apps/charts/ambit-crds --version "$CLI_PREVIOUS" -d "$W" >/dev/null || fail "5 helm install ambit-crds $CLI_PREVIOUS"
+  helm install ambit-crds "$W/ambit-crds-$CLI_PREVIOUS.tgz" -n "$NS" --create-namespace --wait >/dev/null || fail "5 helm install ambit-crds $CLI_PREVIOUS"
+  .github/scripts/retry-network.sh "helm pull ambit $CLI_PREVIOUS" helm pull oci://ghcr.io/craftsman-apps/charts/ambit --version "$CLI_PREVIOUS" -d "$W" >/dev/null || fail "5 helm install ambit $CLI_PREVIOUS"
+  helm install ambit "$W/ambit-$CLI_PREVIOUS.tgz" -n "$NS" -f "$W/quickstart-prev.yaml" --wait --timeout 10m >/dev/null || fail "5 helm install ambit $CLI_PREVIOUS"
   rc=0; "${A[@]}" upgrade "${VALUES[@]}" --chart-dir charts --yes > "$W/j3.log" 2>&1 || rc=$?
   cat "$W/j3.log"
   [[ $rc == 0 || $rc == 3 ]] || fail "5 ambit upgrade from $CLI_PREVIOUS exited $rc"

@@ -50,13 +50,13 @@ expect_fail "Chart.yaml moved without CRD files" "agentgateway v1.9.0"
 
 # Two files for one part.
 prepare
-cp "$T/r/deploy/crds/toolhive-crds-0.80.0.yaml" "$T/r/deploy/crds/toolhive-crds-0.80.1.yaml"
+cp "$T/r/deploy/crds/toolhive-crds-0.81.0.yaml" "$T/r/deploy/crds/toolhive-crds-0.81.1.yaml"
 expect_fail "two files for one part" "found 2 files for one part"
 
 # Makefile and Chart.yaml disagree.
 prepare
-sed -i.bak 's/^TOOLHIVE_VERSION ?= 0.80.0$/TOOLHIVE_VERSION ?= 0.79.2/' "$T/r/Makefile"
-expect_fail "Makefile and Chart.yaml disagreeing" "toolhive-operator 0.80.0"
+sed -i.bak 's/^TOOLHIVE_VERSION ?= 0.81.0$/TOOLHIVE_VERSION ?= 0.80.2/' "$T/r/Makefile"
+expect_fail "Makefile and Chart.yaml disagreeing" "toolhive-operator 0.81.0"
 
 # Gateway API version has no CRD file.
 prepare

@@ -163,8 +163,10 @@ func (g *GatewayClient) runModelTest(ctx context.Context, key *TestKey, m *v1.Mo
 	case status == http.StatusTooManyRequests:
 		res.Outcome = "refused"
 		res.Text = "Refused: a limit is reached" + withDetail(errText) + "."
+		res.plain = "Refused: a limit is reached. Try again later, or ask an admin."
 	default:
 		res.Text = fmt.Sprintf("The provider failed (%d)%s.", status, withDetail(errText))
+		res.plain = fmt.Sprintf("The provider failed (%d). Try again later, or ask an admin.", status)
 	}
 	return res
 }
@@ -224,6 +226,7 @@ func (c *Catalog) testModel(w http.ResponseWriter, r *http.Request, s Session) {
 	start := time.Now()
 	res := c.TestCalls.Gateway.runModelTest(ctx, key, &m, c.accessModeNow(ctx) == "audit")
 	res.MS, res.KeyID = time.Since(start).Milliseconds(), key.Key().ID
+	res.forReader(s)
 	closeErr := key.Close(r.Context())
 	closed = true
 	c.recordTest(r.Context(), s, "model", m.Name, "call", "", key.Key(), res, closeErr)

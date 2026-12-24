@@ -72,6 +72,30 @@ spec: { group: eng, userDollarsPerDay: "0" }`, "greater than 0"},
 kind: Budget
 metadata: { name: eng }
 spec: { group: eng, groupDollarsPerDay: "1.000001" }`, "should match"},
+		{"week cap above the largest", `apiVersion: ambitproject.dev/v1alpha1
+kind: Budget
+metadata: { name: eng }
+spec: { group: eng, groupDollarsPerWeek: "42949.68" }`, "groupDollarsPerWeek must be at most 42949.67"},
+		{"week cap of zero", `apiVersion: ambitproject.dev/v1alpha1
+kind: Budget
+metadata: { name: eng }
+spec: { group: eng, userDollarsPerWeek: "0" }`, "userDollarsPerWeek must be greater than 0"},
+		{"week cap with too many decimals", `apiVersion: ambitproject.dev/v1alpha1
+kind: Budget
+metadata: { name: eng }
+spec: { group: eng, userDollarsPerWeek: "1.000001" }`, "should match"},
+		{"month cap above the largest", `apiVersion: ambitproject.dev/v1alpha1
+kind: Budget
+metadata: { name: eng }
+spec: { group: eng, groupDollarsPerMonth: "429496.73" }`, "groupDollarsPerMonth must be at most 429496.72"},
+		{"month cap of zero", `apiVersion: ambitproject.dev/v1alpha1
+kind: Budget
+metadata: { name: eng }
+spec: { group: eng, userDollarsPerMonth: "0" }`, "userDollarsPerMonth must be greater than 0"},
+		{"month cap with 5 decimals", `apiVersion: ambitproject.dev/v1alpha1
+kind: Budget
+metadata: { name: eng }
+spec: { group: eng, groupDollarsPerMonth: "1.00001" }`, "should match"},
 		{"budget with no limit", `apiVersion: ambitproject.dev/v1alpha1
 kind: Budget
 metadata: { name: eng }
@@ -433,6 +457,15 @@ spec: { groups: [eng], servers: [{ name: crm, tools: [export], arguments: [` + a
 	} {
 		if p := check(t, rule(args)); len(p) == 0 || !strings.Contains(fmt.Sprint(p), want) {
 			t.Errorf("%s: want %q, got %v", args, want, p)
+		}
+	}
+}
+
+// A week or month limit alone is a Budget, and a month cap can be larger than a day cap.
+func TestWeekAndMonthOnlyBudgetsAreValid(t *testing.T) {
+	for _, spec := range []string{`groupDollarsPerWeek: "42949.67"`, `userDollarsPerWeek: "0.00001"`, `groupDollarsPerMonth: "429496.72"`, `userDollarsPerMonth: "0.0001"`} {
+		if p := check(t, "apiVersion: ambitproject.dev/v1alpha1\nkind: Budget\nmetadata: { name: eng }\nspec: { group: eng, "+spec+" }\n"); len(p) != 0 {
+			t.Errorf("%s: %v", spec, p)
 		}
 	}
 }

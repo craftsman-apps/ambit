@@ -135,6 +135,18 @@ python3 .github/scripts/scan-summary.py --results-dir "$tmp3" --vex "$tmp3/affec
   --release --out "$tmp3/scan-summary.json" >/dev/null 2>&1 && { echo "FAIL a release without the Pod Security result must fail"; exit 1; }
 grep -q 'the Pod Security result of the release run (release-proof.yml) is missing' "$tmp3/scan-summary.json" || { echo "FAIL the missing Pod Security result is not in errors"; exit 1; }
 echo "ok   a release summary without pod-security.json fails"
+# A patch release has no release run: --no-release-proof makes the missing file "not run" (the Trivy gate and the other release rules stay).
+python3 .github/scripts/scan-summary.py --results-dir "$tmp3" --vex "$tmp3/affected.json" \
+  --exceptions security/testdata/kubescape-exception.json --release-exceptions "$tmp3/release-exceptions.json" \
+  --release --no-release-proof --out "$tmp3/scan-summary.json" >/dev/null
+python3 - "$tmp3/scan-summary.json" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d['errors']==[], d['errors']
+assert d['release'] is True and d['tools']['podSecurity']=={'status':'not run'}, d['tools']['podSecurity']
+assert d['tools']['trivy']['remainingCriticalHigh']==0, d['tools']['trivy']
+print('ok   a patch release summary without pod-security.json passes, with Pod Security "not run"')
+PY
 cp "$tmp/pod-security.json" "$tmp3/pod-security.json"   # explained findings (reason and allowed): the release passes
 python3 .github/scripts/scan-summary.py --results-dir "$tmp3" --vex "$tmp3/affected.json" \
   --exceptions security/testdata/kubescape-exception.json --release-exceptions "$tmp3/release-exceptions.json" \
@@ -166,4 +178,12 @@ for mode in "" "--release"; do
   fi
 done
 echo "ok   an unexplained Pod Security finding fails the release summary and only shows in a pull request summary"
+set +e
+python3 .github/scripts/scan-summary.py --results-dir "$tmp4" --vex security/testdata/vex-empty.json \
+  --exceptions security/testdata/kubescape-exception.json --release-exceptions security/testdata/release-exceptions-empty.json \
+  --release --no-release-proof --out "$tmp4/scan-summary.json" >/dev/null 2>&1
+rc=$?
+set -e
+[ "$rc" = 1 ] || { echo "FAIL --no-release-proof must not hide a Pod Security finding of a file that is there"; exit 1; }
+echo "ok   --no-release-proof only excuses a missing pod-security.json, not a finding in one that is there"
 echo "PASS scan-summary_test"

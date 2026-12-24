@@ -52,7 +52,8 @@ type Backend interface {
 	Active(ctx context.Context, agent, grant string, scope []string, person string) (bool, error)
 	// Person binds the address to the identity provider account of this sign-in (the console's BindPerson) and returns the person ID.
 	// ErrRefused: the address belonged to another account, or is held; any other error: the console cannot say (fail closed).
-	Person(ctx context.Context, email, issuer, sub string) (string, error)
+	// groups are those of the verified sign-in; the console keeps them for the person page.
+	Person(ctx context.Context, email, issuer, sub string, groups []string) (string, error)
 }
 
 // ErrRefused: the console refused (for example the person has too many agents). The text is for the log; the person and
@@ -154,11 +155,11 @@ func (c *ConsoleBackend) CreateAgent(ctx context.Context, in AgentInput) (string
 	return o.Name, err
 }
 
-func (c *ConsoleBackend) Person(ctx context.Context, email, issuer, sub string) (string, error) {
+func (c *ConsoleBackend) Person(ctx context.Context, email, issuer, sub string, groups []string) (string, error) {
 	var o struct {
 		Person string `json:"person"`
 	}
-	if err := c.call(ctx, "POST", "/internal/oauth/v1/person", map[string]any{"email": email, "issuer": issuer, "sub": sub}, &o); err != nil {
+	if err := c.call(ctx, "POST", "/internal/oauth/v1/person", map[string]any{"email": email, "issuer": issuer, "sub": sub, "groups": groups}, &o); err != nil {
 		return "", err
 	}
 	if o.Person == "" {

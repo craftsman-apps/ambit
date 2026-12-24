@@ -28,7 +28,7 @@
 #     one call through each Gateway; the access-log record of each says which Gateway it came through
 # The script sets console.url and gateway.port to the port of its own cluster (test/lib.sh) and refuses 8080 and 8443 outside CI.
 # Run as one locked unit (CLAUDE.md), on a cluster of your own (BASE=http://console.localtest.me:<its port>):
-#   lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepcapture.sh'
+#   lockf -k /tmp/ambit-kind.lock sh -c 'make image install && test/stepcapture.sh'
 set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."

@@ -1,4 +1,40 @@
 {
+  "0.10.0": {
+    "objective": "Ambit 0.10.0 adds week and month dollar budgets with cost messages, a page for each person and app, and one MCP version for all clients.",
+    "better": [
+      {
+        "before": "Dollar budgets per day",
+        "now": "Dollar budgets per day, week and month"
+      },
+      {
+        "before": "No message before a limit was reached",
+        "now": "A webhook message at 80% and 100% of a group's limit"
+      },
+      {
+        "before": "A restart of the bundled Valkey set budget counts to zero",
+        "now": "Budget counts are kept on a volume"
+      },
+      {
+        "before": "One audit collector pod",
+        "now": "Two audit collector pods"
+      },
+      {
+        "before": "ToolHive 0.80.0, ClickHouse 26.3.80.13, Valkey 9.1.5",
+        "now": "ToolHive 0.81.0, ClickHouse 26.3.83.10, Valkey 9.2.2"
+      }
+    ],
+    "fixes": [
+      "**Budget refusals:** the message says how long to wait ([#1200](https://github.com/craftsman-apps/ambit/issues/1200)).",
+      "**Refused tools:** a call to a tool that you may not use has a clear message ([#1194](https://github.com/craftsman-apps/ambit/issues/1194)).",
+      "**Idle installs:** the controller no longer sends hundreds of requests a second to the Kubernetes API server.",
+      "**Security:** fixes in budgets, the guard, the console and sign-in; advisories follow after the release."
+    ],
+    "beforeUpgrade": [
+      "**Newer-only MCP clients** stop working; restart the gateway pods once after the upgrade.",
+      "**Open MCP sessions end:** image MCP server proxies restart; clients start a new session.",
+      "**Counter volume:** budgets with the bundled Valkey need a default StorageClass; counts of the current minute and day are lost once."
+    ]
+  },
   "0.9.0": {
     "objective": "Ambit 0.9.0 makes the audit trail the default, adds Ambit Proven, and binds email addresses to one account.",
     "better": [

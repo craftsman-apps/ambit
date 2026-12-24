@@ -46,7 +46,7 @@ type agentView struct {
 func (c *Catalog) agentView(ctx context.Context, a Agent, s Session) agentView {
 	actor, _ := identity.CanonicalEmail(s.Email)
 	v := agentView{Name: a.Name, DisplayName: a.DisplayName, Owner: a.Owner, Mode: a.Mode, Group: a.Group, Platform: a.Platform,
-		Scope: nonNil(a.Scope), ConnectionConsent: nonNil(a.ConnectionConsent), State: a.State, Rev: a.Rev, Version: agentVersion(a), Created: a.Created, CreatedBy: a.CreatedBy,
+		Scope: nonNil(a.Scope), ConnectionConsent: nonNil(a.ConnectionConsent), State: a.State, Rev: a.Rev, Version: agentVersion(a), Created: a.Created, CreatedBy: addressFor(s, a.CreatedBy),
 		Manageable: c.Keys.canManage(ctx, s, a, actor) == nil, StopRequestedAt: a.StopRequestedAt, StoppedAt: a.StoppedAt, StopUnlisted: a.StopUnlisted,
 		StopNotConfirmedAt: a.StopNotConfirmedAt, OrphanedAt: a.OrphanedAt}
 	if a.Mode == ModeItself {
@@ -153,6 +153,9 @@ func (c *Catalog) getAgent(w http.ResponseWriter, r *http.Request, s Session) {
 	}
 	v := c.agentView(r.Context(), a, s)
 	kv := c.views(r.Context(), keys, s.Role == RoleAdmin, true)
+	for i := range kv {
+		kv[i].IssuedBy = addressFor(s, kv[i].IssuedBy)
+	}
 	v.Keys = &kv
 	writeJSON(w, http.StatusOK, v)
 }

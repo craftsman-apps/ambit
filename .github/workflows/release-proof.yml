@@ -333,6 +333,18 @@ jobs:
         timeout-minutes: 75
         env: { OUT: "${{ github.workspace }}/ambit-proven/suites" }
         run: test/restarts.sh
+      # The restarts step is green when the suite wrote its verdict, also with pass=false: say it here. The upload at the end
+      # of the job refuses some characters in a file name: fail here, not hours later.
+      - name: The restarts verdict and the result file names
+        if: ${{ !cancelled() && steps.restarts.outcome != 'skipped' }}
+        run: |
+          jq -r 'if .pass == true then empty else "::error::restarts pass=false: \(.reason // "no reason" | gsub("[\r\n]+"; " "))" end' \
+            ambit-proven/suites/restarts.json 2>/dev/null || echo "::error::restarts wrote no verdict"
+          bad=$(find ambit-proven -name $'*[":<>|*?\r\n]*')
+          if [[ -n "$bad" ]]; then
+            echo "::error::these result file names have a character that the artifact upload refuses:"
+            printf '%s\n' "$bad"; exit 1
+          fi
       - name: "Cluster 1: diagnostics"
         if: ${{ !cancelled() && (steps.cluster1.outcome == 'failure' || steps.install_previous.outcome == 'failure' || steps.bench_previous.outcome == 'failure' || steps.upgrade.outcome == 'failure' || steps.fixtures.outcome == 'failure' || steps.contracts.outcome == 'failure' || steps.bench_candidate.outcome == 'failure' || steps.stress.outcome == 'failure' || steps.restarts.outcome == 'failure') }}
         run: |

@@ -13,7 +13,7 @@ description: "Install Ambit locally by hand with kind, kubectl and Helm: the ste
 - Its access rule is named `everyone-local`, and its OpenRouter model `free-model`.
 - It installs the charts and files of its own version, and gives back your previous kubectl context after kind creates the cluster.
 
-In this guide you install Ambit release v0.9.0 on a laptop, add a free model, allow people to use it, and make a first call through the gateway. The install takes from 2 to 20 minutes, depending on your network, because Ambit pulls about 1 GB of images.
+In this guide you install Ambit release v0.10.0 on a laptop, add a free model, allow people to use it, and make a first call through the gateway. The install takes from 2 to 20 minutes, depending on your network, because Ambit pulls about 1 GB of images.
 
 This install is for testing only: plain HTTP, one gateway replica, and sign-in tokens from Ambit's own Dex. To install on a real cluster, see [Install on your cluster](install.md).
 
@@ -31,7 +31,7 @@ The addresses in this guide use `localtest.me`. Every name under `localtest.me` 
 Download the three files of the release. The cluster file maps port 8080 on your laptop to the Ambit gateway.
 
 ```sh
-R=https://github.com/craftsman-apps/ambit/releases/download/v0.9.0
+R=https://github.com/craftsman-apps/ambit/releases/download/v0.10.0
 curl -fsSLO $R/kind-cluster.yaml -O $R/quickstart.yaml -O $R/crds.yaml
 kind create cluster --config kind-cluster.yaml
 ```
@@ -44,19 +44,30 @@ Install the CRDs of Ambit's dependencies, then the two charts.
 
 ```sh
 kubectl apply --server-side -f crds.yaml
-helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version 0.9.0 -n ambit-system --create-namespace --wait
-helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.9.0 -n ambit-system -f quickstart.yaml --wait --timeout 10m
+helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version 0.10.0 -n ambit-system --create-namespace --wait
+helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.10.0 -n ambit-system -f quickstart.yaml --wait --timeout 10m
 ```
 
 The last command waits until every pod is ready. The first time, it pulls about 1 GB of images, so it can take several minutes. If your network or computer is slow, the command can stop after 10 minutes with `INSTALLATION FAILED ... context deadline exceeded`. The pods keep starting. Run `kubectl -n ambit-system get pods` and wait until every pod shows `1/1`; then go on. Do not install again.
 
 ## 3. Sign in to the console
 
-Print the password of the bootstrap admin:
+Ambit keeps only a hash of the bootstrap admin's password, and nobody has a password yet. Make one with the CLI (the password is the last line of the output; it is shown once):
 
 ```sh
-kubectl -n ambit-system get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d; echo
+PW=$(ambit admin reset-password --context kind-ambit --yes | tail -n 1)
 ```
+
+Without the CLI, write a bcrypt hash into the Secret yourself. `htpasswd` comes with Apache's tools (the package `apache2-utils`, or `httpd-tools`, and it is part of macOS):
+
+```sh
+PW=$(LC_ALL=C tr -dc 'a-km-zA-HJ-NP-Z2-9' </dev/urandom | head -c 24; echo)
+HASH=$(printf '%s' "$PW" | htpasswd -niBC 12 "" | tr -d ':\n')
+kubectl -n ambit-system create secret generic ambit-initial-admin --from-literal=email=admin@ambit.local --from-literal=hash="$HASH" \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+The console puts the hash into Dex within about 10 seconds. Show the password with `echo "$PW"`, and keep it: the cluster does not.
 
 Open <http://console.localtest.me:8080> and sign in as `admin@ambit.local` with that password. The console is empty: no models, no servers, and no rules. Ambit denies everything until a rule allows it.
 
@@ -89,12 +100,11 @@ kubectl -n ambit-system wait models.ambitproject.dev/free-model --for=condition=
 
 ## 5. Get a token and make a call that is refused
 
-Ambit's own Dex issues tokens in this setup. Ask it for a token for the bootstrap admin:
+Ambit's own Dex issues tokens in this setup. Ask it for a token for the bootstrap admin (`PW` is the password from step 3):
 
 ```sh
-PW=$(kubectl -n ambit-system get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
-TOKEN=$(curl -s http://console.localtest.me:8080/dex/token -d grant_type=password -d client_id=ambit-cli \
-  -d scope="openid email profile" --data-urlencode username=admin@ambit.local --data-urlencode password="$PW" \
+TOKEN=$(printf '%s' "$PW" | curl -s http://console.localtest.me:8080/dex/token -d grant_type=password -d client_id=ambit-cli \
+  -d scope="openid email profile" --data-urlencode username=admin@ambit.local --data-urlencode password@- \
   | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
 ```
 
@@ -193,7 +203,7 @@ kind delete cluster --name ambit
 
 ## A cluster that ambit did not create
 
-`ambit local up`, `ambit local down` and `ambit local password` act only on a kind cluster that `ambit local up` created. Such a cluster has two marks:
+`ambit local up`, `ambit local down` and `ambit local password` (which sets a new password) act only on a kind cluster that `ambit local up` created. Such a cluster has two marks:
 
 - a state file that names the cluster's control-plane container: `~/Library/Application Support/ambit/local/<name>.json` on macOS, `~/.config/ambit/local/<name>.json` on Linux, `%AppData%\ambit\local\<name>.json` on Windows;
 - the label `ambitproject.dev/created-by=ambit-cli` on the node that runs in that container.

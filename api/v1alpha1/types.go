@@ -111,11 +111,16 @@ type ModelPrice struct {
 	InputPerMillionTokens string `json:"inputPerMillionTokens"`
 	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,6})?$`
 	OutputPerMillionTokens string `json:"outputPerMillionTokens"`
-	// CachedInputPerMillionTokens is the price of input tokens that the provider served from its cache. Without it, every
-	// input token is priced at InputPerMillionTokens. Usage uses it for cost; spending limits do not.
+	// CachedInputPerMillionTokens is the price of input tokens that the provider served from its cache. Without it, they are
+	// priced at InputPerMillionTokens. Usage and spending limits use it.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,6})?$`
 	CachedInputPerMillionTokens string `json:"cachedInputPerMillionTokens,omitempty"`
+	// CacheWriteInputPerMillionTokens is the price of input tokens that the provider wrote to its cache. Without it, they
+	// are priced at InputPerMillionTokens. Usage and spending limits use it.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,6})?$`
+	CacheWriteInputPerMillionTokens string `json:"cacheWriteInputPerMillionTokens,omitempty"`
 }
 
 // AzureSettings name the Azure resource; agentgateway builds the endpoint from them.
@@ -315,6 +320,7 @@ type AccessRuleList struct {
 // server at a URL. Clients reach its tools only through the gateway, as "<server name>_<tool>".
 // +kubebuilder:validation:XValidation:rule="has(self.image) != has(self.url)",message="set either image (run by ToolHive) or url (a remote server), not both"
 // +kubebuilder:validation:XValidation:rule="has(self.image) || (!has(self.env) && !has(self.args))",message="env and args set up the container of an image; a remote server (url) has none"
+// +kubebuilder:validation:XValidation:rule="has(self.image) || !has(self.temporaryFolder)",message="temporaryFolder is a folder in the container of an image; a remote server (url) has none"
 // +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(a, !has(a.secretKeyRef) || self.env.exists_one(b, has(b.secretKeyRef) && b.secretKeyRef.name == a.secretKeyRef.name))",message="two variables cannot take their value from the same Secret (ToolHive mounts one key of a Secret); use one Secret for each"
 // +kubebuilder:validation:XValidation:rule="!has(self.connection) || has(self.url) || (has(self.transport) && self.transport != 'stdio')",message="connection needs a remote server (url), or an image whose transport is streamable-http or sse: a per-user token cannot reach a stdio server"
 type ServerSpec struct {
@@ -344,6 +350,10 @@ type ServerSpec struct {
 	// +listType=atomic
 	// +optional
 	Args []string `json:"args,omitempty"`
+	// TemporaryFolder gives the container of an image one folder it can write to; the rest of its file system stays
+	// read-only. Files in it are lost when the server restarts. Off unless set.
+	// +optional
+	TemporaryFolder *TemporaryFolder `json:"temporaryFolder,omitempty"`
 	// How the server itself talks MCP. stdio servers are wrapped by ToolHive's proxy.
 	// +kubebuilder:validation:Enum=stdio;streamable-http;sse
 	// +kubebuilder:default=stdio
@@ -365,6 +375,23 @@ type ServerSpec struct {
 	// hosted agents on the internet that present an API key. Experimental in 0.8.x. Off unless set.
 	// +optional
 	FrontDoor *ServerFrontDoor `json:"frontDoor,omitempty"`
+}
+
+// TemporaryFolder is an empty folder on the node's disk (an emptyDir) that lives as long as the pod of the server. It is
+// not a place for data to keep.
+type TemporaryFolder struct {
+	// SizeMiB is the size limit in MiB. Kubernetes evicts the pod of a server that writes more and starts a new one.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1024
+	SizeMiB int32 `json:"sizeMiB"`
+	// MountPath is where the folder appears in the container. It cannot be a system folder or a folder inside one.
+	// +kubebuilder:default=/tmp
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^(/[A-Za-z0-9._-]+)+$`
+	// +kubebuilder:validation:XValidation:rule="!self.split('/').exists(p, p == '.' || p == '..')",message="mountPath cannot have . or .. in it"
+	// +kubebuilder:validation:XValidation:rule="!(self.split('/').size() > 1 && self.split('/')[1] in ['bin','boot','dev','etc','lib','lib32','lib64','libx32','proc','run','sbin','sys','usr']) && self != '/var' && self != '/var/run' && !self.startsWith('/var/run/')",message="mountPath cannot be a system folder or a folder inside one"
+	// +optional
+	MountPath string `json:"mountPath,omitempty"`
 }
 
 // ServerFrontDoor says whether a Server is reachable through the public front door. Experimental in 0.8.x.
@@ -444,6 +471,9 @@ type ServerStatus struct {
 	// Set by ambit-controller.
 	// +optional
 	ToolPinningRequired bool `json:"toolPinningRequired,omitempty"`
+	// When the controller last read the tools of this server.
+	// +optional
+	ToolsReadAt *metav1.MicroTime `json:"toolsReadAt,omitempty"`
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
@@ -572,14 +602,22 @@ type ConnectionList struct {
 	Items           []Connection `json:"items"`
 }
 
-// BudgetSpec limits LLM use for one group from the identity provider: requests per day, estimated dollars per day
-// (from Model prices), requests per minute, or any of them. Limits are shared across every gateway replica. A member of several
+// BudgetSpec limits LLM use for one group from the identity provider: requests per day, estimated dollars per day, week or
+// month (from Model prices), requests per minute, or any of them. Limits are shared across every gateway replica. A member of several
 // budgeted groups is counted against each of them.
-// +kubebuilder:validation:XValidation:rule="has(self.groupRequestsPerDay) || has(self.userRequestsPerDay) || has(self.groupDollarsPerDay) || has(self.userDollarsPerDay) || has(self.groupRequestsPerMinute) || has(self.userRequestsPerMinute)",message="set at least one limit"
+// +kubebuilder:validation:XValidation:rule="has(self.groupRequestsPerDay) || has(self.userRequestsPerDay) || has(self.groupDollarsPerDay) || has(self.userDollarsPerDay) || has(self.groupRequestsPerMinute) || has(self.userRequestsPerMinute) || has(self.groupDollarsPerWeek) || has(self.userDollarsPerWeek) || has(self.groupDollarsPerMonth) || has(self.userDollarsPerMonth)",message="set at least one limit"
 // +kubebuilder:validation:XValidation:rule="!has(self.groupDollarsPerDay) || double(self.groupDollarsPerDay) > 0.0",message="groupDollarsPerDay must be greater than 0"
 // +kubebuilder:validation:XValidation:rule="!has(self.userDollarsPerDay) || double(self.userDollarsPerDay) > 0.0",message="userDollarsPerDay must be greater than 0"
 // +kubebuilder:validation:XValidation:rule="!has(self.groupDollarsPerDay) || double(self.groupDollarsPerDay) <= 42949.67",message="groupDollarsPerDay must be at most 42949.67"
 // +kubebuilder:validation:XValidation:rule="!has(self.userDollarsPerDay) || double(self.userDollarsPerDay) <= 42949.67",message="userDollarsPerDay must be at most 42949.67"
+// +kubebuilder:validation:XValidation:rule="!has(self.groupDollarsPerWeek) || double(self.groupDollarsPerWeek) > 0.0",message="groupDollarsPerWeek must be greater than 0"
+// +kubebuilder:validation:XValidation:rule="!has(self.groupDollarsPerWeek) || double(self.groupDollarsPerWeek) <= 42949.67",message="groupDollarsPerWeek must be at most 42949.67"
+// +kubebuilder:validation:XValidation:rule="!has(self.userDollarsPerWeek) || double(self.userDollarsPerWeek) > 0.0",message="userDollarsPerWeek must be greater than 0"
+// +kubebuilder:validation:XValidation:rule="!has(self.userDollarsPerWeek) || double(self.userDollarsPerWeek) <= 42949.67",message="userDollarsPerWeek must be at most 42949.67"
+// +kubebuilder:validation:XValidation:rule="!has(self.groupDollarsPerMonth) || double(self.groupDollarsPerMonth) > 0.0",message="groupDollarsPerMonth must be greater than 0"
+// +kubebuilder:validation:XValidation:rule="!has(self.groupDollarsPerMonth) || double(self.groupDollarsPerMonth) <= 429496.72",message="groupDollarsPerMonth must be at most 429496.72"
+// +kubebuilder:validation:XValidation:rule="!has(self.userDollarsPerMonth) || double(self.userDollarsPerMonth) > 0.0",message="userDollarsPerMonth must be greater than 0"
+// +kubebuilder:validation:XValidation:rule="!has(self.userDollarsPerMonth) || double(self.userDollarsPerMonth) <= 429496.72",message="userDollarsPerMonth must be at most 429496.72"
 type BudgetSpec struct {
 	// Group from the identity provider's "groups" claim.
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._@/-]*$`
@@ -601,6 +639,23 @@ type BudgetSpec struct {
 	// +kubebuilder:validation:Pattern=`^[0-9]{1,5}(\.[0-9]{1,5})?$`
 	// +optional
 	UserDollarsPerDay string `json:"userDollarsPerDay,omitempty"`
+	// GroupDollarsPerWeek is like GroupDollarsPerDay for a week from Monday 00:00 UTC.
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,5}(\.[0-9]{1,5})?$`
+	// +optional
+	GroupDollarsPerWeek string `json:"groupDollarsPerWeek,omitempty"`
+	// UserDollarsPerWeek applies to each member separately.
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,5}(\.[0-9]{1,5})?$`
+	// +optional
+	UserDollarsPerWeek string `json:"userDollarsPerWeek,omitempty"`
+	// GroupDollarsPerMonth is like GroupDollarsPerDay for a calendar month (UTC). It counts in units of $0.0001, so each
+	// answer is rounded up to the next $0.0001.
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,4})?$`
+	// +optional
+	GroupDollarsPerMonth string `json:"groupDollarsPerMonth,omitempty"`
+	// UserDollarsPerMonth applies to each member separately.
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,4})?$`
+	// +optional
+	UserDollarsPerMonth string `json:"userDollarsPerMonth,omitempty"`
 	// GroupRequestsPerMinute is shared by everyone in the group, per clock minute (UTC). Unlike the daily limits, a
 	// request counts when it arrives, also when it is then refused, so a burst cannot get past it.
 	// +kubebuilder:validation:Minimum=1
@@ -613,25 +668,62 @@ type BudgetSpec struct {
 	// +kubebuilder:validation:Maximum=1000000
 	// +optional
 	UserRequestsPerMinute *int64 `json:"userRequestsPerMinute,omitempty"`
+	// AlertAtPercent lists the percentages of a group limit of the day, week or month window at which a notification
+	// is sent: 1 to 3 different whole numbers from 1 to 100. Without it 80 and 100 are used. 100 sends
+	// budget_reached; a lower number sends budget_warning. Person limits and requests per minute are not watched.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=3
+	// +kubebuilder:validation:items:Minimum=1
+	// +kubebuilder:validation:items:Maximum=100
+	// +listType=set
+	// +optional
+	AlertAtPercent []int32 `json:"alertAtPercent,omitempty"`
+}
+
+// BudgetAlert is one threshold that was sent for one group limit in one window.
+type BudgetAlert struct {
+	// Group is the Budget's group when the message was sent: an entry counts only for the same group.
+	// +optional
+	Group string `json:"group,omitempty"`
+	// Limit is the kind of limit, for example group:dollars:month or group:requests:day.
+	Limit string `json:"limit"`
+	// WindowStart is the start of the window, in UTC: an RFC 3339 time with a capital T and Z and whole seconds.
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`
+	WindowStart string `json:"windowStart"`
+	// Percent is the threshold that was sent.
+	Percent int32 `json:"percent"`
+	// Cap is the Budget's cap of that limit when the message was sent.
+	Cap string `json:"cap"`
+	// Time is when the entry was written, before the message was sent, in UTC in the same format as WindowStart.
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`
+	Time string `json:"time"`
 }
 
 type BudgetStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// Alerts records the thresholds of group limits already sent in the current window. The console writes it; the
+	// controller keeps it when it writes the conditions.
+	// +optional
+	Alerts []BudgetAlert `json:"alerts,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Group",type=string,JSONPath=`.spec.group`
-// +kubebuilder:printcolumn:name="Group/day",type=integer,JSONPath=`.spec.groupRequestsPerDay`
-// +kubebuilder:printcolumn:name="User/day",type=integer,JSONPath=`.spec.userRequestsPerDay`
-// +kubebuilder:printcolumn:name="Group $/day",type=string,JSONPath=`.spec.groupDollarsPerDay`
-// +kubebuilder:printcolumn:name="User $/day",type=string,JSONPath=`.spec.userDollarsPerDay`
+// +kubebuilder:printcolumn:name="Group $/month",type=string,JSONPath=`.spec.groupDollarsPerMonth`
+// +kubebuilder:printcolumn:name="Group/day",type=integer,JSONPath=`.spec.groupRequestsPerDay`,priority=1
+// +kubebuilder:printcolumn:name="User/day",type=integer,JSONPath=`.spec.userRequestsPerDay`,priority=1
+// +kubebuilder:printcolumn:name="Group $/day",type=string,JSONPath=`.spec.groupDollarsPerDay`,priority=1
+// +kubebuilder:printcolumn:name="User $/day",type=string,JSONPath=`.spec.userDollarsPerDay`,priority=1
+// +kubebuilder:printcolumn:name="Group $/week",type=string,JSONPath=`.spec.groupDollarsPerWeek`,priority=1
+// +kubebuilder:printcolumn:name="User $/week",type=string,JSONPath=`.spec.userDollarsPerWeek`,priority=1
+// +kubebuilder:printcolumn:name="User $/month",type=string,JSONPath=`.spec.userDollarsPerMonth`,priority=1
 // +kubebuilder:printcolumn:name="User/min",type=integer,JSONPath=`.spec.userRequestsPerMinute`,priority=1
 // +kubebuilder:printcolumn:name="Group/min",type=integer,JSONPath=`.spec.groupRequestsPerMinute`,priority=1
 
-// Budget caps a group's LLM requests per day and per minute, and its estimated spend per day. Over a limit the
-// gateway answers 429.
+// Budget caps a group's LLM requests per day and per minute, and its estimated spend per day, week and month. Over a
+// limit the gateway answers 429.
 type Budget struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -649,6 +741,7 @@ type BudgetList struct {
 // ServerRequestSpec asks for a new MCP server. It cannot change after it is made, so what was
 // approved is exactly what was asked for.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="a server request cannot be changed; make a new one"
+// +kubebuilder:validation:XValidation:rule="!has(self.server.temporaryFolder)",message="a server request cannot ask for a temporaryFolder; an admin sets it when they add the server"
 type ServerRequestSpec struct {
 	// ServerName is the name the Server gets when the request is approved.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`

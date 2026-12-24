@@ -2,7 +2,7 @@ NS ?= ambit-system
 CONTROLLER_GEN_VERSION ?= v0.22.0
 GATEWAY_API_VERSION ?= v1.7.1
 AGENTGATEWAY_VERSION ?= v1.8.1
-TOOLHIVE_VERSION ?= 0.80.0
+TOOLHIVE_VERSION ?= 0.81.0
 ARGOCD_CHART_VERSION ?= 10.9.4
 # API server and etcd binaries for the integration tests (controller-runtime envtest).
 ENVTEST_K8S_VERSION ?= 1.37.0
@@ -16,7 +16,7 @@ IMAGE ?= ambit-console:dev
 # Browser tests (Playwright) against the running kind install; needs the LLM test catalog (make test STEPS=3).
 # AMBIT_E2E_CONTEXT names the cluster for every kubectl call in the tests (web/e2e/kube.ts); they refuse to run without it.
 test-ui:
-	cd web && AMBIT_E2E_CONTEXT=kind-$(KIND_CLUSTER) AMBIT_ADMIN_PASSWORD=$$(kubectl --context kind-$(KIND_CLUSTER) -n $(NS) get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d) npx playwright test $(UI_ARGS)
+	pw=$$(test/adminpw.sh $(NS) kind-$(KIND_CLUSTER)) && cd web && AMBIT_E2E_CONTEXT=kind-$(KIND_CLUSTER) AMBIT_ADMIN_PASSWORD=$$pw npx playwright test $(UI_ARGS)
 
 # Ambit's own CRDs and deepcopy code, from api/v1alpha1.
 generate:
@@ -46,21 +46,27 @@ proto:
 
 # Argo CD v3.5.3 with Ambit's health check, for GitOps mode (step 4c).
 argocd:
-	helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-helm --version $(ARGOCD_CHART_VERSION) \
+	@set -e; d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+	  .github/scripts/retry-network.sh "helm pull argo-cd" helm pull argo-cd --repo https://argoproj.github.io/argo-helm --version $(ARGOCD_CHART_VERSION) -d "$$d" >/dev/null; \
+	  helm upgrade --install argocd "$$d"/argo-cd-*.tgz \
 	  -n argocd --create-namespace -f deploy/argocd/values-kind.yaml \
 	  $(foreach k,Model Server AccessRule,--set-file 'configs.cm.resource\.customizations\.health\.ambitproject\.dev_$(k)=deploy/argocd/health.lua') \
 	  --wait --timeout 5m
 
 # The images of that Argo CD install, one per line (test/gitops/init-argocd.sh pulls them first, with retries).
 argocd-images:
-	@set -e; out=$$(helm template argocd argo-cd --repo https://argoproj.github.io/argo-helm --version $(ARGOCD_CHART_VERSION) \
+	@set -e; d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+	  .github/scripts/retry-network.sh "helm pull argo-cd" helm pull argo-cd --repo https://argoproj.github.io/argo-helm --version $(ARGOCD_CHART_VERSION) -d "$$d" >/dev/null; \
+	  out=$$(helm template argocd "$$d"/argo-cd-*.tgz \
 	  -n argocd -f deploy/argocd/values-kind.yaml); \
 	  echo "$$out" | sed -nE 's/^[[:space:]-]*image:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/p' | sort -u
 
 # metrics-server v0.9.0 (chart 3.14.0) for `kubectl top` in the step 10 soak. kind kubelets use
 # self-signed certificates, hence --kubelet-insecure-tls (kind only).
 metrics-server:
-	helm upgrade --install metrics-server metrics-server --repo https://kubernetes-sigs.github.io/metrics-server/ --version 3.14.0 \
+	@set -e; d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+	  .github/scripts/retry-network.sh "helm pull metrics-server" helm pull metrics-server --repo https://kubernetes-sigs.github.io/metrics-server/ --version 3.14.0 -d "$$d" >/dev/null; \
+	  helm upgrade --install metrics-server "$$d"/metrics-server-*.tgz \
 	  -n kube-system --set 'args={--kubelet-insecure-tls}' --wait --timeout 5m
 
 kind-down:
@@ -119,7 +125,7 @@ install: $(DEPS) install-crds
 PRESIDIO_IMAGE ?= mcr.microsoft.com/presidio-analyzer:2.2.362
 PRESIDIO_PORT ?= 5302
 test-presidio:
-	lockf /tmp/ambit-kind.lock sh -c 'docker rm -f ambit-presidio-test >/dev/null 2>&1; \
+	lockf -k /tmp/ambit-kind.lock sh -c 'docker rm -f ambit-presidio-test >/dev/null 2>&1; \
 	  trap "docker rm -f ambit-presidio-test >/dev/null 2>&1" EXIT; \
 	  docker run -d --name ambit-presidio-test -p 127.0.0.1:$(PRESIDIO_PORT):3000 $(PRESIDIO_IMAGE) >/dev/null && \
 	  for i in $$(seq 1 90); do curl -sf http://127.0.0.1:$(PRESIDIO_PORT)/health >/dev/null && break; sleep 2; done && \

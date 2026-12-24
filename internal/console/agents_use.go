@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -219,6 +220,11 @@ func (c *Catalog) agentUseAnswer(w http.ResponseWriter, r *http.Request, s Sessi
 	}
 	use, since, err := c.Audit.AgentUse(r.Context(), refs, time.Now())
 	if err != nil {
+		if s.Role != RoleAdmin { // the error of the store can name where it runs
+			slog.Error("audit store", "err", err)
+			writeErr(w, http.StatusBadGateway, "the audit store did not answer, so no results are shown; try again later, or ask an admin")
+			return
+		}
 		storeErr(w, err)
 		return
 	}

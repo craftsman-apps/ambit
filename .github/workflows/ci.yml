@@ -147,12 +147,16 @@ jobs:
         run: test/lib-kindnode_test.sh
       - name: test/upgrade.sh refuses the steps that cannot run inside it, before any cluster call
         run: test/upgrade-steps_test.sh
+      - name: The traffic of test/upgrade.sh counts only a complete JSON-RPC result as a good answer
+        run: test/upgrade-traffic_test.sh
       - name: The step scripts wait for ToolHive's restart of the MCP proxies, with a bound, and count the failed requests of an upgrade
         run: test/lib-toolhive_test.sh
       - name: The step scripts leave out pods that are being deleted when they list pods after a restart
         run: test/lib-live-pods_test.sh
       - name: The step scripts use a local OpenRouter key only with OPENROUTER_USE_KEY=1
         run: test/lib-key_test.sh
+      - name: The step scripts get the bootstrap admin's password from test/adminpw.sh, which keeps it per cluster and refuses the shared cluster
+        run: test/adminpw_test.sh
       - name: The attack case IDs print on PASS and FAIL lines, write one JSONL record per ID, and the registry is valid
         run: |
           test/lib-attack_test.sh
@@ -240,7 +244,14 @@ jobs:
       - name: The release tools resolve - helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with: { version: v4.3.3 }
+      # Two tries: the download from github.com failed two merge-queue runs. The second try fails the job.
       - name: The release tools resolve - syft
+        id: syft
+        continue-on-error: true
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with: { syft-version: v1.57.2 }
+      - name: The release tools resolve - syft, second try
+        if: steps.syft.outcome == 'failure'
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with: { syft-version: v1.57.2 }
       - name: The release tools resolve - goreleaser (prints its version, builds nothing)
@@ -250,7 +261,7 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with: { cosign-release: v3.1.3 }
       - name: The release tools resolve - oras
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with: { version: 1.4.0 }
       - name: The release tools resolve - node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -267,7 +278,7 @@ jobs:
     # may connect from any address: this container lives only for this job.
     services:
       clickhouse:
-        image: clickhouse/clickhouse-server:26.3.80.13@sha256:d7081fb8a7aac97313b678696f5b88eb3a7f598c7520297992ac2eced6726577
+        image: clickhouse/clickhouse-server:26.3.83.10@sha256:14fd78f6c843ad07e4c889829590e0ce4f9f9cf29ddb92d74452d5d2450e0e91
         env: { CLICKHOUSE_SKIP_USER_SETUP: "1" }
         ports: ["8123:8123"]
         options: >-
@@ -339,6 +350,8 @@ jobs:
         run: test/alerts.sh
       - name: Collector hashes the session IDs (the chart's collector config, in its pinned image)
         run: test/collector-session.sh
+      - name: Collector sends synchronous inserts and ClickHouse removes a repeated block (the chart's collector config, in its pinned image)
+        run: test/collector-dedup.sh
       - name: Result compression saves tokens (offline tokenizer)
         run: go test -count=1 -tags tokencheck -run TestTokenRatios ./internal/guard
       - name: govulncheck (reachable findings fail; module-only findings are listed)
@@ -374,7 +387,7 @@ jobs:
           curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS capture_counters_test'
           curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS steps_test'
           curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS tool_health'
-          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse TestCaptureCountersOnClickHouse TestCaptureStoreOnClickHouse TestCaptureEraseOnClickHouse TestCaptureEraseStepsDeletesBySubject TestCaptureErasureFollowUpsOnClickHouse TestCaptureDeleteRowsOverTheDropLimitOnClickHouse TestStepsTableOfThe081DDLGetsSubject TestStepsTableOfAnOlderConsoleGetsTheNewColumns TestStepsSubjectFillPersonRowsOnly TestStepsSubjectFillCoversWholeTable TestStepsSubjectFillFillsRowsWrittenLater TestStepsSubjectFillRunsTwiceAtOnce TestStepsSubjectFillWithLateViewRecord TestStepsSubjectFillTombstones TestStepsSubjectFillTombstoneDeleteRunsAfterUpdateFailure TestStepsTombstonesNeedStateTable TestStepsFindErasedSubjectsWithoutSessionsTable TestStepsTombstonesSaltChanged TestStepsSubjectFillPersonFromActorWithoutRaw TestStepsSubjectFillNoSensitiveInQueryLog TestStepsBackfillCopyErasedDuringResume TestStepsBackfillPersonScopedErasure TestStepsEraseLegacySubjectOnlyAgentRow TestStepsErasePersonPeriod TestStepsEraseSinglePersonRecordSubjects TestStepsEraseSubjectMatchOnlyWithoutEmail TestStepsEraseRowWithoutIssuerMatched TestStepsErasePersonActorIssuer TestStepsEraseLegacyRawKeyIssuer TestStepsEraseAmbiguousRawKey TestStepsEraseAmbiguousKeyTwoPeople TestStepsEraseUnicodeEmail TestStepsEraseSubjectOnlyPersonActor TestStepsEraseEmptyIssuerMatchesAnyIssuer TestStepsEraseManySubjectsInBatches TestCardsCountPeopleByOneRule TestCollectorUserOnClickHouse TestInsertWithoutSQLSecurityIsHalfDone TestViewsFollowTheConsoleUserOnClickHouse"
+          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestProtocolRefusalsAreNotCalls TestAuditPeriodOfOneNanosecondAgainstClickHouse TestDedupWithoutAlterWarnsOnClickHouse TestDedupOnClickHouse TestCaptureCountersOnClickHouse TestCaptureStoreOnClickHouse TestCaptureEraseOnClickHouse TestCaptureEraseStepsDeletesBySubject TestCaptureErasureFollowUpsOnClickHouse TestCaptureDeleteRowsOverTheDropLimitOnClickHouse TestEraseStatementsEmptyAnAddressInASearchedURL TestStepsTableOfThe081DDLGetsSubject TestStepsTableOfAnOlderConsoleGetsTheNewColumns TestStepsSubjectFillPersonRowsOnly TestStepsSubjectFillCoversWholeTable TestStepsSubjectFillFillsRowsWrittenLater TestStepsSubjectFillRunsTwiceAtOnce TestStepsSubjectFillWithLateViewRecord TestStepsSubjectFillTombstones TestStepsSubjectFillTombstoneDeleteRunsAfterUpdateFailure TestStepsTombstonesNeedStateTable TestStepsFindErasedSubjectsWithoutSessionsTable TestStepsTombstonesSaltChanged TestStepsSubjectFillPersonFromActorWithoutRaw TestStepsSubjectFillNoSensitiveInQueryLog TestStepsBackfillCopyAfterAlterDelete TestStepsBackfillDroppedCopyIsAnError TestStepsBackfillCopyErasedDuringResume TestStepsBackfillPersonScopedErasure TestStepsEraseLegacySubjectOnlyAgentRow TestStepsErasePersonPeriod TestStepsEraseSinglePersonRecordSubjects TestStepsEraseSubjectMatchOnlyWithoutEmail TestStepsEraseRowWithoutIssuerMatched TestStepsErasePersonActorIssuer TestStepsEraseLegacyRawKeyIssuer TestStepsEraseAmbiguousRawKey TestStepsEraseAmbiguousKeyTwoPeople TestStepsEraseUnicodeEmail TestStepsEraseSubjectOnlyPersonActor TestStepsEraseEmptyIssuerMatchesAnyIssuer TestStepsEraseManySubjectsInBatches TestCardsCountPeopleByOneRule TestCollectorUserOnClickHouse TestInsertWithoutSQLSecurityIsHalfDone TestViewsFollowTheConsoleUserOnClickHouse"
           go test -count=1 -v -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/console | tee /tmp/clickhouse-tests.log
           for t in $tests; do grep -q -- "--- PASS: $t " /tmp/clickhouse-tests.log || { echo "::error::$t did not run or did not pass"; exit 1; }; done
       - name: Chart rules (ambit-router shape and RBAC)
@@ -640,8 +653,8 @@ jobs:
         env: { PW_SHARD: "${{ matrix.part.shard }}" }
         run: |
           # Without the password the live specs skip themselves and the step would still pass.
-          [ -n "$(kubectl --context kind-ambit -n ambit-system get secret ambit-initial-admin -o jsonpath='{.data.password}')" ] \
-            || { echo "::error::no bootstrap admin password in the secret ambit-initial-admin: the live specs would skip"; exit 1; }
+          [ -n "$(test/adminpw.sh ambit-system kind-ambit)" ] \
+            || { echo "::error::no bootstrap admin password (test/adminpw.sh): the live specs would skip"; exit 1; }
           cd web && npm ci --no-fund --no-audit && npx playwright install --with-deps chromium
           cd .. && CI=true AMBIT_PRESETS_E2E=1 make test-ui UI_ARGS="--shard=$PW_SHARD"
       - name: Playwright traces on failure
@@ -868,8 +881,8 @@ jobs:
       - name: Helm 4 (checked against its published SHA-256)
         run: |
           v=v4.3.0; d="$RUNNER_TEMP/helm4"; mkdir -p "$d"; cd "$d"
-          curl -fsSLO "https://get.helm.sh/helm-$v-linux-amd64.tar.gz"
-          curl -fsSL "https://get.helm.sh/helm-$v-linux-amd64.tar.gz.sha256sum" | sha256sum --check --strict
+          curl -fsSLO --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "https://get.helm.sh/helm-$v-linux-amd64.tar.gz"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "https://get.helm.sh/helm-$v-linux-amd64.tar.gz.sha256sum" | sha256sum --check --strict
           tar xzf "helm-$v-linux-amd64.tar.gz" && mv linux-amd64/helm helm && ./helm version --short
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: images, path: "${{ runner.temp }}" }
@@ -962,15 +975,15 @@ jobs:
       - name: Helm 4 (checked against its published SHA-256)
         run: |
           v=v4.3.0; d="$RUNNER_TEMP/helm4"; mkdir -p "$d"; cd "$d"
-          curl -fsSLO "https://get.helm.sh/helm-$v-linux-amd64.tar.gz"
-          curl -fsSL "https://get.helm.sh/helm-$v-linux-amd64.tar.gz.sha256sum" | sha256sum --check --strict
+          curl -fsSLO --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "https://get.helm.sh/helm-$v-linux-amd64.tar.gz"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "https://get.helm.sh/helm-$v-linux-amd64.tar.gz.sha256sum" | sha256sum --check --strict
           tar xzf "helm-$v-linux-amd64.tar.gz" && mv linux-amd64/helm helm && ./helm version --short
       - name: k3s (pinned, checked against the release's SHA-256), started on the runner
         shell: bash
         run: |
           v=v1.33.5%2Bk3s1; d="$RUNNER_TEMP/k3s"; mkdir -p "$d"; cd "$d"
-          curl -fsSLO "https://github.com/k3s-io/k3s/releases/download/$v/k3s"
-          curl -fsSL "https://github.com/k3s-io/k3s/releases/download/$v/sha256sum-amd64.txt" | grep -E ' k3s$' | sha256sum --check --strict
+          curl -fsSLO --retry 3 --retry-all-errors --retry-delay 5 --max-time 300 "https://github.com/k3s-io/k3s/releases/download/$v/k3s"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "https://github.com/k3s-io/k3s/releases/download/$v/sha256sum-amd64.txt" | grep -E ' k3s$' | sha256sum --check --strict
           chmod +x k3s && sudo install k3s /usr/local/bin/k3s
           sudo sh -c 'nohup k3s server --disable traefik --write-kubeconfig-mode 644 > /tmp/k3s.log 2>&1 &'
           for _ in $(seq 1 60); do [ -f /etc/rancher/k3s/k3s.yaml ] && nodes=$(k3s kubectl get nodes 2>/dev/null) && [[ "$nodes" == *' Ready'* ]] && break; sleep 3; done
@@ -995,7 +1008,13 @@ jobs:
         run: test/cli-install.sh
       - name: k3s log on failure
         if: failure()
-        run: sudo tail -n 100 /tmp/k3s.log || true
+        # The cause of a crash is far above the end of its stack dump: print it first (at most 200 lines).
+        run: |
+          # shellcheck disable=SC2024  # the file in RUNNER_TEMP belongs to the runner user
+          sudo grep -m 5 -B 20 -A 20 -E 'panic:|fatal error:|level=fatal|SIG' /tmp/k3s.log > "$RUNNER_TEMP/k3s-cause.log" || true
+          head -n 200 "$RUNNER_TEMP/k3s-cause.log" || true
+          echo "--- last 100 lines of k3s.log"
+          sudo tail -n 100 /tmp/k3s.log || true
 
   # Spec 9.2a: an interrupted local up is repaired, and a cluster ambit did not create is refused.
   # Also runs on draft PRs (see cli-local).
@@ -1065,7 +1084,13 @@ jobs:
           tag=$(git describe --tags --abbrev=0 --match 'v*') || { echo "::error::no v* tag is reachable from HEAD"; exit 1; }
           echo "GORELEASER_CURRENT_TAG=$tag" >> "$GITHUB_ENV"
       # The `sboms:` section of .goreleaser.yaml runs syft (the same pinned version as release-build.yml).
+      # Two tries, as in changes-test: the second one fails the job.
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        id: syft
+        continue-on-error: true
+        with: { syft-version: v1.57.2 }
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        if: steps.syft.outcome == 'failure'
         with: { syft-version: v1.57.2 }
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with: { distribution: goreleaser, version: v2.18.3, args: check }

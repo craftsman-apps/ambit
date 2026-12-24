@@ -33,7 +33,7 @@ Every failure of `ambit local up` and the other commands prints a line `✗ <wha
 
 ## Secrets in the output
 
-The CLI never prints the OpenRouter key, the admin password or tokens: one output layer replaces them with `[redacted]` in text, JSON and `--verbose` output, also inside error messages from the libraries it uses. Keys are read from a hidden prompt (the question is written to stderr, so it stays on the terminal when you redirect stdout, for example `ambit local up > log`), an environment variable or a file, never from a flag value, so they do not end up in your shell history. The local admin password is printed by `ambit local up` only on a terminal (`--no-password` hides it there too), and by `ambit local password`, whose purpose is to print it.
+The CLI never prints the OpenRouter key, the admin password or tokens: one output layer replaces them with `[redacted]` in text, JSON and `--verbose` output, also inside error messages from the libraries it uses. Keys are read from a hidden prompt (the question is written to stderr, so it stays on the terminal when you redirect stdout, for example `ambit local up > log`), an environment variable or a file, never from a flag value, so they do not end up in your shell history. A new admin password is printed once: by `ambit install` and `ambit local up` only on a terminal (`--no-password` hides it for `local up`), and by `ambit local password` and `ambit admin reset-password`, whose purpose is to print it. The cluster keeps only a hash of it.
 
 ## ambit local up
 
@@ -61,7 +61,7 @@ Creates a local Ambit on a kind cluster, or repairs one that `ambit local up` cr
 
 Then run `./ambit local up --chart-dir charts --dev-load-archive console.tar`.
 
-When a pod waits for its container to start, the progress line (every 10 seconds) names the image and how long ago the pod was created, for example `waiting for ambit-clickhouse-0 (starting image clickhouse/clickhouse-server:26.3.80.13, pod created 4m10s ago)`. A large image can take minutes to download on a slow connection.
+When a pod waits for its container to start, the progress line (every 10 seconds) names the image and how long ago the pod was created, for example `waiting for ambit-clickhouse-0 (starting image clickhouse/clickhouse-server:26.3.83.10, pod created 4m10s ago)`. A large image can take minutes to download on a slow connection.
 
 The CLI uses only the kubectl context `kind-<name>` and gives back your previous current context after kind creates the cluster. It keeps an existing OpenRouter Secret on a repair unless you give a new key. Proxies: the CLI and the kind node use `HTTPS_PROXY` and `NO_PROXY` from the environment.
 
@@ -73,7 +73,7 @@ Deletes the kind cluster that `ambit local up` created, after it asks (`--yes` s
 
 ## ambit local password
 
-Prints the password of `admin@ambit.local` of the local cluster. Flag: `--name`.
+Sets a new password for `admin@ambit.local` of the local cluster and prints it (one line, so `PW=$(ambit local password)` works). Ambit keeps only a hash of the password, so it cannot print the old one; the old password stops working. It waits until the console has applied the new password. Flag: `--name`.
 
 ## ambit local status
 
@@ -245,9 +245,9 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | ID | Group | Check | Source |
 |---|---|---|---|
 | R1 | pre | Kubernetes 1.30 or later | live objects |
-| R2 | pre | you can create what an install creates: CRDs, namespaces (and the right to label the release namespace, asked only when it has no Pod Security label), ClusterRoles, ClusterRoleBindings, ValidatingAdmissionPolicies and their bindings, and Deployments, Secrets, Services, ServiceAccounts, Roles and RoleBindings in the namespace | live objects |
+| R2 | pre | you can create what an install creates: CRDs, namespaces (and the right to label the release namespace, asked only when it has no Pod Security label), ClusterRoles, ClusterRoleBindings, ValidatingAdmissionPolicies and their bindings, and Deployments, StatefulSets, PersistentVolumeClaims, Secrets, Services, ServiceAccounts, Roles and RoleBindings in the namespace | live objects |
 | R3 | pre | which of the releases `ambit-crds` and `ambit` are installed, and their versions | live objects |
-| R4 | pre | a default StorageClass when the chart's own ClickHouse is on (it is on unless your values say `evidence.enabled: false` or set `evidence.clickhouse.external.host`) | values (`-f`), live objects |
+| R4 | pre | a default StorageClass when the chart's own ClickHouse is on (it is on unless your values say `evidence.enabled: false` or set `evidence.clickhouse.external.host`), and when the chart's own Valkey is on with its volume (`limits.enabled`, no `limits.valkey.external.address`, `limits.valkey.persistence.enabled` not false) | values (`-f`), live objects |
 | R5 | pre | the TLS Secret named in `gateway.tls.certificateSecret` exists | values (`-f`), live objects |
 | R6 | pre | third-party CRDs installed by another tool are not older than this version needs | live objects |
 | L1 | local | Docker is running | docker |
@@ -271,7 +271,7 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | P3 | production | HTTPS: `console.url` uses HTTPS, `gateway.tls` is set, the certificate covers the hosts and is valid for 14 more days | values, Secret (certificate only) |
 | P4 | production | evidence is on and its pods are Ready; with `--deep`, the collector sends a test call's audit record to ClickHouse | values, pods; with `--deep`, collector metrics |
 | P5 | production | limits are on and `limits.failureMode` is set by you | values you supplied |
-| P6 | production | budgets use an external Valkey (warning only) | values |
+| P6 | production | the budget counts survive a restart: the chart's Valkey keeps them on a volume, or an external Valkey is set (warning only) | values; the chart version when the values do not say |
 | P7 | production | protection is on when any MCP Server exists | values, objects |
 | P8 | production | alerts are on when the Prometheus Operator is installed | values, CRDs |
 | P9 | production | one console replica, Ready | values, Deployment |
@@ -293,7 +293,7 @@ Prints what this Ambit is and how it is set, on one screen. It is `ambit check -
 Cluster
   context prod-eu (https://1.2.3.4:6443), namespace ambit-system: reachable
 Versions
-  ambit CLI 0.9.0
+  ambit CLI 0.10.0
   installed: ambit 0.6.0, ambit-crds 0.6.0 (deployed)
   the cluster runs an older version than this CLI: run ambit upgrade
 Components: 7 of 8 ready
@@ -419,6 +419,7 @@ Steps, each printed as one line with its duration:
 5. **Charts** `ambit-crds`, then `ambit`, exactly as `helm install` would install them (client-side apply, Helm's Secret storage), so Helm 3 and Helm 4 can read, upgrade and roll them back. A release left pending is never changed on its own. Between the two, the release namespace gets the label `pod-security.kubernetes.io/enforce=baseline` (printed as `Namespace <namespace>: Pod Security level baseline`), unless it already has that label with any value. The step also lists the running pods that the level would refuse. `ambit upgrade` and `ambit local up` do the same. See [Pod Security and service accounts](install.md#pod-security-and-service-accounts).
 6. **Wait** for the workloads, with progress every 10 seconds.
 7. **Production checks**, the production group of `ambit check`. All pass: exit 0. Any fails: the failures are printed and the exit code is 3 (Ambit is installed and working; the setup is not production-ready yet).
+8. **The bootstrap admin's password**, when `bootstrapAdmin.enabled` is not `false`. On a terminal, the CLI makes a password, writes only its hash into the Secret `ambit-initial-admin`, waits until the console has applied it, and prints the password once, after the lines above. Without a terminal it makes none and prints how to get one (`ambit admin reset-password`). A Secret that already has a `hash` is kept.
 
 `--dry-run` writes nothing: no Secret, no CRD, no release, and it asks nothing. It prints the target, runs the preflight, then: the dependency CRDs go through a server-side apply with `dryRun=All` (the API server validates them and stores nothing); both charts are rendered; each rendered object whose kind exists on the cluster is validated by the API server (a server-side apply with `dryRun=All`), and an object whose CRD comes with the same install (on a fresh cluster: every Ambit and agentgateway object) is listed as "not validated: CRD not installed yet". Objects of a namespace that does not exist yet (on a fresh cluster: the release namespace and the grants namespace the chart creates) are validated in the namespace `default`. `--secret-file` files are read and checked (they exist and are not empty), not written. Exit 1 when the API server refuses an object.
 
@@ -508,6 +509,16 @@ Left in the cluster (by design):
   Secrets that ambit install --secret-file wrote: kubectl get secret -n ambit-system -l ambitproject.dev/created-by=ambit-cli
   Dependency CRDs (Gateway API, agentgateway, ToolHive): other products may use them; delete only if none does
 ```
+
+## ambit admin reset-password
+
+```sh
+ambit admin reset-password [--yes]
+```
+
+Sets a new password for the bootstrap admin (`admin@ambit.local`) of the cluster of the current context, and prints it once, as the last line of the output (`PW=$(ambit admin reset-password --yes | tail -n 1)`). Use it when the person who installed lost the password, and after an install with `helm` alone, where nobody has a password yet. It shows the target and asks first (`--yes` skips the question; without a terminal it is required).
+
+Ambit keeps only a salted bcrypt hash of this password (cost 12). The command makes a random password of 24 characters, writes only its hash into the Secret `ambit-initial-admin` (keys `email` and `hash`; a plain `password` key of an earlier release is removed), and waits up to 2 minutes until the console has put the hash into Dex. The old password stops working. It refuses (exit 1) when `bootstrapAdmin.enabled` is `false`, and when the console of the install is from an earlier release (its Deployment has no `ambitproject.dev/admin-password: hash` annotation): such a console never applies the hash, so run `ambit upgrade` first. It needs the right to read and write Secrets in the namespace (`-n`, default `ambit-system`).
 
 ## ambit oauth block
 

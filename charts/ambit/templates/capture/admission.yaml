@@ -51,6 +51,11 @@ spec:
         timestamp(object.spec.end) - timestamp(object.spec.start) <= duration({{ $maxWindow | quote }}) &&
         duration(object.spec.retention) <= duration({{ $maxRetention | quote }}))
       message: "a capture window may not be longer than capture.maxWindow, and its retention may not be longer than capture.maxRetention"
+    - expression: >-
+        request.operation == "DELETE" ||
+        [object.spec.start, object.spec.end, object.?status.?keysDestroyedAt.orValue(""), object.?status.?stopped.?at.orValue("")].all(d,
+        d == "" || d.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+      message: "the dates of a capture window must be in UTC, with a capital T and Z and whole seconds"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

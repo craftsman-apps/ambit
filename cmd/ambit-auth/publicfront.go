@@ -50,7 +50,7 @@ func hydraPublicFront(ctx context.Context, args []string) error {
 	}
 	f := &oauth.PublicFront{Hydra: target, Resource: resource, Refusals: &refusal.Recorder{Log: slog.Default()}}
 	if ep := env("AMBIT_OTLP_ENDPOINT"); ep != "" {
-		exp, err := otlplog.New(ep, "ambit-hydra-public", frontAuditDropped)
+		exp, err := otlplog.New(ep, otlplog.HydraPublicService, frontAuditDropped)
 		if err != nil {
 			return fmt.Errorf("AMBIT_OTLP_ENDPOINT: %w", err)
 		}

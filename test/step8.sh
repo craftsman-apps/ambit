@@ -25,20 +25,42 @@ idp() {
   kubectl -n "$NS" patch svc keycloak -p "{\"spec\":{\"selector\":{\"app.kubernetes.io/name\":\"$sel\"}}}" >/dev/null 2>&1 || true
 }
 flush() { valkey_sh "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true; }
+# store_away / store_back: the counter store without a pod, and back with its volume.
+store_away() {
+  kubectl -n "$NS" scale statefulset/ambit-valkey --replicas=0 >/dev/null
+  kubectl -n "$NS" wait pod ambit-valkey-0 --for=delete --timeout=120s >/dev/null 2>&1 || true
+}
+store_back() {
+  kubectl -n "$NS" scale statefulset/ambit-valkey --replicas=1 >/dev/null &&
+    kubectl -n "$NS" rollout status statefulset/ambit-valkey --timeout=180s >/dev/null
+}
+# quick TOKEN WANT [BAD]: 12 calls in a row, each answered within 5 s with an outcome that matches WANT and not the regex BAD. 12 are more than the
+# ratelimit service's 10 connections, so some of them find none. Says which call did not.
+quick() {
+  local i t o bad=${3:-^$}
+  for i in $(seq 1 12); do
+    t=$SECONDS; o=$(outcome "$1")
+    # shellcheck disable=SC2053 # WANT is a pattern
+    [[ "$o" == $2 && ! "$o" =~ $bad ]] && (( SECONDS - t <= 5 )) || { echo "call $i: $o after $((SECONDS - t)) s"; return 1; }
+  done
+}
 restore() {
-  kubectl -n "$NS" scale deploy/ambit-ratelimit statefulset/ambit-clickhouse --replicas=1 >/dev/null 2>&1 || true
+  kubectl -n "$NS" scale deploy/ambit-ratelimit statefulset/ambit-clickhouse statefulset/ambit-valkey --replicas=1 >/dev/null 2>&1 || true
   idp up
   kubectl -n "$NS" delete "budgets.$G" eng --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "budgets.$G" ml --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" patch "models.$G" mock-echo --type=merge -p '{"spec":{"price":{"inputPerMillionTokens":"1.00","outputPerMillionTokens":"4.00"}}}' >/dev/null 2>&1 || true
+  kubectl -n "$NS" patch "models.$G" mock-echo --type=merge -p '{"spec":{"price":{"inputPerMillionTokens":"1.00","outputPerMillionTokens":"4.00","cachedInputPerMillionTokens":null,"cacheWriteInputPerMillionTokens":null}}}' >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete "models.$G" mock-native --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete accessrules.$G ml-research-mock-native ml-research-native --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete modelrouters.ambitproject.dev native --ignore-not-found >/dev/null 2>&1 || true
   flush
 }
 trap 'rc=$?; restore; on_exit $rc' EXIT
 
 ensure_llm_setup "$NS"
-kubectl -n "$NS" rollout status deploy/ambit-ratelimit deploy/ambit-valkey --timeout=180s >/dev/null
+kubectl -n "$NS" rollout status deploy/ambit-ratelimit statefulset/ambit-valkey --timeout=180s >/dev/null
 # 0 · the bundled Valkey requires a password: a client without it gets NOAUTH.
-out=$(kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c 'unset REDISCLI_AUTH; valkey-cli PING' 2>&1 || true)
+out=$(kubectl -n "$NS" exec statefulset/ambit-valkey -- sh -c 'unset REDISCLI_AUTH; valkey-cli PING' 2>&1 || true)
 [[ "$out" == *NOAUTH* ]] || fail "0 a Valkey client without the password was not refused: $out"
 pass "0 the bundled Valkey requires a password: valkey-cli without REDISCLI_AUTH gets NOAUTH"
 flush
@@ -69,7 +91,7 @@ wait_for 120 '[[ $(ch "$qlim1") == 1 ]]' || fail "1 the daily request refusal is
 # ratelimit service's numbers, not the Budget's).
 grep -qi '^retry-after: [0-9]' "$W/h" && grep -qi '^content-type: application/json' "$W/h" && ! grep -qi '^x-ratelimit-' "$W/h" ||
   fail "1 refusal headers: $(tr -d '\r' <"$W/h" | tr '\n' ' ')"
-grep -q '"type":"insufficient_quota"' "$W/llm" && grep -q 'a request or spending limit per minute or per day' "$W/llm" || fail "1 refusal body: $(cat "$W/llm")"
+grep -q '"type":"insufficient_quota"' "$W/llm" && grep -q 'A Budget limit was reached' "$W/llm" && grep -Eq 'Try again in (about [0-9]+ (minutes|hours|days) \([0-9]+ seconds\)|[0-9]+ seconds?)\.' "$W/llm" || fail "1 refusal body: $(cat "$W/llm")"
 m=$(outcome "$M")
 [[ "$m" == passed* ]] || fail "1 user09 was counted against eng: $m"
 pass "1 user01: $r1, $r2, then blocked with 429 (limit 2/day), an error body, Retry-After and no x-ratelimit-*; user09 unaffected ($m)"
@@ -104,6 +126,15 @@ kubectl -n "$NS" scale deploy/ambit-ratelimit --replicas=1 >/dev/null && kubectl
 for _ in $(seq 1 20); do [[ $(outcome "$A") == blocked ]] && break; sleep 2; done
 [[ $(outcome "$A") == blocked ]] || fail "3 user01 not blocked again after the ratelimit service came back"
 pass "3 FailOpen: ratelimit down -> user01 passes ($down); back up -> blocked again (counts kept in Valkey)"
+# 3b · #1268: the counter store away. A call of a person with a Budget is answered at once, not after a wait for a
+#      connection; the count goes on when the store is back. Any status of the upstream counts as answered (401 without
+#      a provider key), as in checks 1 to 3; 429, 500 and no answer (000) fail.
+store_away
+slow=$(quick "$A" 'passed:[1-5]??' ':(429|500)$') || fail "3b FailOpen, store away: $slow (want 12 answers within 5 s, none 429 or 500)"
+store_back
+for _ in $(seq 1 20); do [[ $(outcome "$A") == blocked ]] && break; sleep 2; done
+[[ $(outcome "$A") == blocked ]] || fail "3b user01 not blocked again after the store came back"
+pass "3b FailOpen: store away -> 12 calls of user01 pass, each within 5 s; back -> blocked again"
 
 # 4 · S4, FailClosed: the same outage refuses requests
 helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set limits.failureMode=FailClosed --wait --timeout 5m >/dev/null
@@ -116,6 +147,10 @@ kubectl -n "$NS" wait pod -l app.kubernetes.io/name=ambit-ratelimit --for=delete
 closed=$(outcome "$M")
 [[ "$closed" == passed:5* ]] || fail "4 FailClosed: user09's request with the ratelimit service down: $closed (want a 5xx refusal)"
 kubectl -n "$NS" scale deploy/ambit-ratelimit --replicas=1 >/dev/null && kubectl -n "$NS" rollout status deploy/ambit-ratelimit --timeout=120s >/dev/null
+store_away
+slow=$(quick "$A" 'passed:5*') || fail "4 FailClosed, store away: $slow (want 12 refusals, each within 5 s)"
+store_back
+pass "4 FailClosed: store away -> 12 calls of user01 are refused, each within 5 s"
 helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 5m >/dev/null
 pass "4 FailClosed: ratelimit down -> refused ($closed); FailOpen restored"
 
@@ -242,6 +277,32 @@ c3=$(ask "$M" mock/echo)
 [[ "$e1/$n1 $e2/$n2 $e3/$n3 $c3" == "200/1 200/2 429/2 429" ]] || fail "9c embeddings against 2 requests a day: $e1/$n1 $e2/$n2 $e3/$n3, then chat $c3 (want 200/1 200/2 429/2 429)"
 pass "9c embeddings: two pass (count 1, 2), the third is refused and not counted (count 2), then chat is refused too"
 
+# 9d · week and month limits: the week counts in units of $0.00001 from Monday, the month in units of $0.0001 from the
+#      1st, so one answer ($0.000024) counts 3 and 1. A month limit refuses; Retry-After is the time to the next 1st.
+#      The cap $0.0001 is 1 unit, but eng's 1 request a day per person already has the number 1: the month cap is loaded
+#      as 2 units (docs/budgets.md), so one more answer passes and the fourth request is refused.
+set_ml '{ group: ml-research, groupDollarsPerWeek: "100", groupDollarsPerMonth: "0.0001" }' 'spend_month_group_ml-research: unit=MONTH requests_per_unit=2,'
+read -r month_start month_end <<<"$(uv run --no-project python -c '
+import datetime as d
+s = d.datetime.now(d.timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+print(int(s.timestamp()), int((s + d.timedelta(days=32)).replace(day=1).timestamp()))')"
+week_start=$(( (day / 86400 - (day / 86400 + 3) % 7) * 86400 ))   # 1970-01-01 was a Thursday
+mk="ambit-llm_spend_month_group_ml-research_$month_start"; wk="ambit-llm_spend_week_group_ml-research_$week_start"
+wait_key() { for _ in $(seq 1 30); do [[ "$(vget "$1")" == "$2" ]] && return 0; sleep 1; done; fail "$3: $1 is $(vget "$1"), want $2"; }
+w1=$(ask "$M" mock/echo); wait_key "$mk" 1 "9d month, first answer"; wait_key "$wk" 3 "9d week, first answer"
+w2=$(ask "$M" mock/echo); wait_key "$mk" 2 "9d month, second answer"; wait_key "$wk" 6 "9d week, second answer"
+w3=$(ask "$M" mock/echo); wait_key "$mk" 3 "9d month, third answer"; wait_key "$wk" 9 "9d week, third answer"
+since_lim9d=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
+w4=$(command curl -s -D "$W/h" -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
+  -d '{"model":"mock/echo","messages":[{"role":"user","content":"hi"}]}' "$MOCK/chat/completions")
+[[ "$w1 $w2 $w3 $w4" == "200 200 200 429" ]] || fail "9d month cap: $w1 $w2 $w3 $w4 (want 200 200 200 429)"
+grep -q 'per minute, day, week or month' "$W/llm" || fail "9d refusal body: $(cat "$W/llm")"
+ra=$(tr -d '\r' <"$W/h" | awk 'tolower($1)=="retry-after:"{print $2}'); left=$(( month_end - $(date -u +%s) ))
+(( ra >= left - 5 && ra <= left + 5 )) || fail "9d Retry-After $ra, want about $left (the end of the month)"
+qlim9d="SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since_lim9d' AND LogAttributes['ambit.limit'] = 'group:dollars:month' AND LogAttributes['ambit.limit_group'] = 'ml-research' AND LogAttributes['jwt.email'] = 'user09@example.com' AND (LogAttributes['http.status'] = '429' OR LogAttributes['http.response.status_code'] = '429')"
+wait_for 120 '[[ $(ch "$qlim9d") == 1 ]]' || fail "9d the month refusal is not recorded exactly once with limit group:dollars:month and group ml-research: $(ch "$qlim9d")"
+pass "9d a month limit counts 1 unit of \$0.0001 for each answer (the week 3 of \$0.00001), refuses the fourth request (the cap of 1 unit is loaded as 2: the number 1 is taken) with Retry-After $ra s to the next month, and is recorded as group:dollars:month"
+
 # 10 · models: unpriced refused to the capped group, allowed to others; a model priced 0 is allowed and costs 0
 set_ml '{ group: ml-research, groupDollarsPerDay: "1" }' 'spend_group_ml-research: unit=DAY requests_per_unit=100000,'
 u_m=$(ask "$M" mock/unpriced); u_a=$(ask "$A" mock/unpriced); f=$(ask "$M" mock/free)
@@ -250,21 +311,198 @@ sleep 3
 pass "10 unpriced model refused to the capped group (403), allowed to others; a model priced 0 allowed and not charged"
 
 fresh
-# 11 · not charged: an answer without token counts, a stream cut off before them, embeddings; a normal one is
-n1=$(ask "$M" mock/echo NO-USAGE); ask "$M" mock/echo CUT true >/dev/null || true; e=$(ask "$M" mock/echo hi false /embeddings)
+# 11 · not charged: an answer without token counts that is not streamed, and embeddings (documented); a normal one is
+n1=$(ask "$M" mock/echo NO-USAGE); e=$(ask "$M" mock/echo hi false /embeddings)
 [[ "$n1" == 200 && "$e" == 200 ]] || fail "11 uncounted calls failed: no-usage $n1, embeddings $e"
 sleep 5
 [[ "$(spent)" =~ ^0?$ ]] || fail "11 uncounted calls were charged: $(spent)"   # the check before each answer adds 0, so 0 or no key
 ask "$M" mock/echo >/dev/null; wait_spent 3 "11 a normal answer after them"
-pass "11 not charged: no token counts, a stream cut off before them, embeddings (documented); a normal answer is (3 units)"
+pass "11 not charged: a buffered answer without token counts, embeddings (documented); a normal answer is (3 units)"
+
+# 11b · a streamed answer that ends without both token counts and a finish reason is charged an estimate: the input from
+#       the request's Content-Length / 4 (131072 tokens without one), the output from the request's maximum.
+kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: $G/v1alpha1
+kind: Model
+metadata: { name: mock-native }
+spec:
+  displayName: Test model (messages and responses passed through, priced)
+  provider: OpenAI
+  model: mock/native
+  formats: [Completions, Messages, Responses]
+  baseURL: http://mock-llm.$NS.svc.cluster.local:8080/v1
+  credentialsRef: { name: ambit-llm-mock }
+  price: { inputPerMillionTokens: "1.00", outputPerMillionTokens: "4.00" }
+---
+apiVersion: $G/v1alpha1
+kind: AccessRule
+metadata: { name: ml-research-mock-native }
+spec: { groups: [ml-research], models: [mock-native] }
+YAML
+kubectl -n "$NS" wait "models.$G" mock-native --for=condition=Ready --timeout=120s >/dev/null
+kubectl -n "$NS" apply -f test/llm/router.yaml >/dev/null
+kubectl -n "$NS" wait modelrouters.ambitproject.dev/auto --for=condition=Ready --timeout=120s >/dev/null
+wait_policy '"mock/native": [1000000u, 4000000u]'
+fresh
+# est LENGTH OUT: the units of an estimate for a request of LENGTH bytes and OUT output tokens at $1 / $4 per million
+est() { echo $(( ($1 / 4 * 1000000 + $2 * 4000000 + 9999999) / 10000000 )); }
+chat() { printf '{"model":"%s","stream":true,"max_tokens":100,"messages":[{"role":"user","content":"%s"}]}' "$1" "$2"; }
+# cut_check NAME PATH BODY WANT [curl options]: one streamed request; the spend grows by exactly WANT units
+cut_check() {
+  local name=$1 path=$2 body=$3 want=$4 s0 c d; shift 4
+  s0=$(spent)
+  c=$(command curl -s -o "$W/cut" -w '%{http_code}' --max-time "${MAXT:-60}" -H "Authorization: Bearer $M" -H 'Content-Type: application/json' "$@" --data-binary "$body" "$MOCK$path" || true)
+  for _ in $(seq 1 30); do [[ "$(spent)" != "$s0" ]] && break; sleep 1; done
+  sleep 2   # a second charge would be there by now
+  d=$(( $(spent) - ${s0:-0} ))
+  [[ "$c" == 200 && "$d" == "$want" ]] || fail "$name: status $c, charged $d units (want 200, $want)"
+}
+since_cut=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
+b=$(chat mock/echo CUT); cut_check "11b chat completions, ends before any count" /chat/completions "$b" "$(est ${#b} 100)"
+b=$(chat mock/echo CUTFIN); cut_check "11b finish chunk sent, usage chunk not" /chat/completions "$b" "$(est ${#b} 100)"
+b=$(chat mock/echo STALL); MAXT=4 cut_check "11b the client leaves mid-answer" /chat/completions "$b" "$(est ${#b} 100)"
+b=$(chat mock/echo STALLFIN); MAXT=4 cut_check "11b the client leaves after the finish chunk, before the usage chunk" /chat/completions "$b" "$(est ${#b} 100)"
+b=$(chat mock/echo CUT); cut_check "11b Anthropic messages to an OpenAI-format provider" /messages "$b" "$(est ${#b} 100)"
+b=$(chat mock/echo CUTFIN); cut_check "11b Anthropic messages translated, finish chunk without usage" /messages "$b" "$(est ${#b} 100)"
+b='{"model":"mock/echo","stream":true,"max_output_tokens":100,"input":"CUT"}'; cut_check "11b responses" /responses "$b" "$(est ${#b} 100)"
+# A provider that speaks the format itself. Anthropic messages sends the input count first: that count is used (12
+# tokens), the output is the estimate.
+b=$(chat mock/native CUT); cut_check "11b messages passed through, ends after message_start" /messages "$b" "$(est 48 100)"
+b='{"model":"mock/native","stream":true,"max_output_tokens":100,"input":"CUT"}'; cut_check "11b responses passed through" /responses "$b" "$(est ${#b} 100)"
+b=$(chat auto "python CUT"); cut_check "11b a router name (auto → mock-echo)" /chat/completions "$b" "$(est ${#b} 100)"
+# A client cannot set the length: not with a header of the metadata's name, not with the body's metadata field.
+b='{"model":"mock/echo","stream":true,"max_tokens":100,"metadata":{"ambit_content_length":"1"},"messages":[{"role":"user","content":"CUT"}]}'
+cut_check "11b a client's own length is not read (chat)" /chat/completions "$b" "$(est ${#b} 100)" -H 'ambit_content_length: 1'
+cut_check "11b a client's own length is not read (messages)" /messages "$b" "$(est ${#b} 100)" -H 'ambit_content_length: 1'
+b=$(chat mock/echo CUT); cut_check "11b chunked upload: no length" /chat/completions "$b" "$(est 524288 100)" -H 'Transfer-Encoding: chunked'
+printf '%s' "$b" | gzip -c >"$W/cut.gz"; cut_check "11b compressed body" /chat/completions "@$W/cut.gz" "$(est 524288 100)" -H 'Content-Encoding: gzip'
+# Audit: each of those 14 calls is marked, and the kept length is in no record.
+q="SELECT countIf(LogAttributes['ambit.counts_unknown'] = 'true'), countIf(mapContains(LogAttributes, 'ambit_content_length')) FROM otel.otel_logs WHERE Timestamp >= '$since_cut' AND LogAttributes['jwt.email'] = 'user09@example.com'"
+wait_for 120 '[[ $(ch "$q") == 14$'"'"'\t'"'"'0 ]]' || fail "11b marked records and records with the length: $(ch "$q") (want 14 0)"
+pass "11b a streamed answer without counts is charged an estimate: chat completions, messages, responses and a router name; marked in Audit"
+# A complete streamed answer is charged once, by its counts, direct and by a router name.
+s0=$(spent); ask "$M" mock/echo hi true >/dev/null; wait_spent $(( s0 + 3 )) "11c a complete stream"
+s0=$(spent); ask "$M" auto python true >/dev/null; wait_spent $(( s0 + 3 )) "11c a complete routed stream"; sleep 2
+[[ "$(spent)" == $(( s0 + 3 )) ]] || fail "11c a complete routed stream was charged twice: $(spent) after $s0"
+pass "11c a complete streamed answer is charged once by its counts (3 units), direct and routed"
+# 11d · the model gets stream_options as include_usage alone, so the counts come once, at the end (3 units).
+s0=$(spent)
+c=$(command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
+  -d '{"model":"mock/echo","stream":true,"stream_options":{"continuous_usage_stats":true,"include_usage":false},"messages":[{"role":"user","content":"hi"}]}' "$MOCK/chat/completions")
+[[ "$c" == 200 ]] || fail "11d status $c: $(cat "$W/llm")"
+wait_spent $(( s0 + 3 )) "11d a complete stream with the client's own stream_options"; sleep 2
+[[ "$(spent)" == $(( s0 + 3 )) ]] || fail "11d charged twice: $(spent) after $s0"
+pass "11d a client's stream_options are replaced: the answer is charged once by the real counts (3 units)"
+# 11e · the estimate reads the request's Content-Length, so the gateway must accept a request only when the length matches
+#       the body: HTTP/1.1 answers 400, HTTP/2 resets the stream. Nothing is charged.
+# h1_status TOKEN BODY OFF: the status line for an HTTP/1.1 request whose Content-Length is OFF bytes from the body's
+h1_status() {
+  uv run --no-project python -I - "$HOST_PORT" "$@" <<'PY'
+import socket, sys
+port, token, body, off = sys.argv[1], sys.argv[2], sys.argv[3].encode(), int(sys.argv[4])
+s = socket.create_connection(("127.0.0.1", int(port)), timeout=20)
+s.sendall((f"POST /v1/chat/completions HTTP/1.1\r\nHost: llm.localtest.me:{port}\r\nAuthorization: Bearer {token}\r\n"
+           f"Content-Type: application/json\r\nContent-Length: {len(body) + off}\r\nConnection: close\r\n\r\n").encode() + body)
+if off > 0:
+    s.shutdown(socket.SHUT_WR)  # the body ends before the declared length
+print(s.recv(4096).split(b"\r\n")[0].decode(errors="replace"))
+PY
+}
+s0=$(spent); b=$(chat mock/echo CUT)
+h2() { command curl -s -o /dev/null -w '%{http_code}' --max-time 20 --http2-prior-knowledge -H "Authorization: Bearer $M" \
+  -H 'Content-Type: application/json' -H "Content-Length: $1" --data-binary "$b" "$MOCK/chat/completions"; }
+for off in -10 10; do
+  r=$(h1_status "$M" "$b" "$off") || r="no answer"
+  [[ "$r" == "HTTP/1.1 400"* ]] || fail "11e HTTP/1.1, length off by $off: $r"
+  rc=0; c=$(h2 $(( ${#b} + off ))) || rc=$?
+  [[ "$c" == 000 && $rc != 0 && $rc != 28 ]] || fail "11e HTTP/2, length off by $off: status $c, curl exit $rc (want a reset stream)"
+done
+sleep 5
+[[ "$(spent)" == "$s0" ]] || fail "11e a refused request was charged: $(spent) after $s0"
+pass "11e a Content-Length that does not match the body is refused (HTTP/1.1 and HTTP/2), nothing charged"
+# 11f · a Responses stream of a provider that speaks the format: response.completed is charged once by its counts.
+#       response.incomplete carries counts that the gateway does not keep; the answer reached its maximum, so the estimate
+#       takes that maximum (20000 tokens here, above the usual 8192).
+b='{"model":"mock/native","stream":true,"max_output_tokens":20000,"input":"INCOMPLETE"}'
+cut_check "11f responses, ends with response.incomplete" /responses "$b" "$(est ${#b} 20000)"
+b='{"model":"mock/native","stream":true,"max_output_tokens":20000,"input":"hi"}'
+cut_check "11f responses, ends with response.completed" /responses "$b" 3
+pass "11f a passed-through Responses stream: completed is charged by its counts, incomplete by the request's maximum"
+# 11g · request fields in the estimate: n answers count together, the larger of the two maximum fields counts, and a
+#       request that refers to stored input is counted with at least 131072 input tokens. A client cannot set any of them.
+b='{"model":"mock/echo","stream":true,"n":3,"max_tokens":100,"messages":[{"role":"user","content":"CUT"}]}'
+cut_check "11g n = 3" /chat/completions "$b" "$(est ${#b} 300)"
+b='{"model":"auto","stream":true,"n":2,"max_tokens":100,"messages":[{"role":"user","content":"python CUT"}]}'
+cut_check "11g n = 2 by a router name" /chat/completions "$b" "$(est ${#b} 200)"
+b='{"model":"mock/echo","stream":true,"max_completion_tokens":1,"max_tokens":500,"messages":[{"role":"user","content":"CUT"}]}'
+cut_check "11g two maximum fields" /chat/completions "$b" "$(est ${#b} 500)"
+b='{"model":"mock/native","stream":true,"max_output_tokens":100,"previous_response_id":"r0","input":"CUT"}'
+cut_check "11g an earlier response as input" /responses "$b" "$(est 524288 100)"
+b='{"model":"mock/echo","stream":true,"max_tokens":100,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}},{"type":"text","text":"CUT"}]}]}'
+cut_check "11g an image by address" /chat/completions "$b" "$(est 524288 100)"
+b='{"model":"mock/echo","stream":true,"max_tokens":100,"metadata":{"ambit_n":"100","ambit_max_tokens":"8000","ambit_stored_input":"1"},"messages":[{"role":"user","content":"CUT"}]}'
+cut_check "11g a client's own fields are not read" /chat/completions "$b" "$(est ${#b} 100)" -H 'ambit_n: 100' -H 'ambit_stored_input: 1'
+pass "11g the estimate counts n, the larger maximum and stored input; a client cannot set them"
+# 11h · a Responses request is answered directly (background is not supported), by the model or a router name.
+kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: $G/v1alpha1
+kind: ModelRouter
+metadata: { name: native }
+spec:
+  default: mock-native
+  classifier: { type: Rules }
+  routes: [{ model: mock-native, keywords: [native-only] }]
+---
+apiVersion: $G/v1alpha1
+kind: AccessRule
+metadata: { name: ml-research-native }
+spec: { groups: [ml-research], models: [native] }
+YAML
+kubectl -n "$NS" wait modelrouters.ambitproject.dev/native --for=condition=Ready --timeout=120s >/dev/null
+for _ in $(seq 1 30); do [[ $(command curl -s -o /dev/null -w '%{http_code}' --max-time 30 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
+  -d '{"model":"native","input":"hi"}' "$MOCK/responses") == 200 ]] && break; sleep 2; done
+sleep 3
+for body in '{"model":"mock/native","background":true,"input":"hi"}' '{"model":"mock/native","background":false,"input":"hi"}' \
+  '{"model":"mock/native","input":"hi"}' '{"model":"native","background":true,"input":"hi"}'; do
+  s0=$(spent)
+  c=$(command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' -d "$body" "$MOCK/responses")
+  [[ "$c" == 200 ]] && grep -q '"completed"' "$W/llm" || fail "11h $body: $c $(cat "$W/llm")"
+  wait_spent $(( s0 + 3 )) "11h $body"
+done
+kubectl -n "$NS" delete modelrouters.ambitproject.dev native >/dev/null
+kubectl -n "$NS" delete accessrules.$G ml-research-native >/dev/null
+pass "11h a background request is answered directly and charged by its counts, by the model and by a router name"
+kubectl -n "$NS" delete -f test/llm/router.yaml >/dev/null
+kubectl -n "$NS" delete "models.$G" mock-native >/dev/null
+kubectl -n "$NS" delete accessrules.$G ml-research-mock-native >/dev/null
 
 fresh
 # 12 · a price change applies to new answers only (10 / 40 per million: 12 + 12 = 24 units an answer)
 s0=$(spent)   # 3 from check 11, or none when fresh moved to a new UTC day (#427)
-set_price 10 40; wait_policy '"mock/echo": 10000000u'
+set_price 10 40; wait_policy '"mock/echo": [10000000u'
 ask "$M" mock/echo >/dev/null; wait_spent $(( ${s0:-0} + 24 )) "12 answer at the new price (earlier spend ${s0:-0} + 24)"
-set_price 1.00 4.00; wait_policy '"mock/echo": 1000000u'
+set_price 1.00 4.00; wait_policy '"mock/echo": [1000000u'
 pass "12 price change: earlier spend kept (${s0:-0}), the next answer charged at the new price (24)"
+
+# 12b · cache prices (issue 1193): of 1000 input tokens 600 are cache reads and 300 cache writes. At $1 input, $0.10
+#       read, $1.25 write and $4 output: 100 x 0.1 + 600 x 0.01 + 300 x 0.125 + 3 x 0.4 units, rounded up = 55.
+cache_prices() { kubectl -n "$NS" patch "models.$G" mock-echo --type=merge -p "{\"spec\":{\"price\":{\"cachedInputPerMillionTokens\":$1,\"cacheWriteInputPerMillionTokens\":$2}}}" >/dev/null; }
+cache_prices '"0.10"' '"1.25"'; wait_policy '"mock/echo": [1000000u, 4000000u, 100000u, 1250000u]'
+s0=$(spent)
+ask "$M" mock/echo CACHED >/dev/null; wait_spent $(( ${s0:-0} + 55 )) "12b answer with cache reads and writes (earlier spend ${s0:-0} + 55)"
+# The same counts in a streamed answer and in Anthropic messages, buffered and streamed.
+for how in "true /chat/completions" "false /messages" "true /messages"; do
+  read -r stream path <<<"$how"
+  s0=$(spent)   # max_tokens: Anthropic messages requires it
+  c=$(command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
+    -d "{\"model\":\"mock/echo\",\"stream\":$stream,\"max_tokens\":100,\"messages\":[{\"role\":\"user\",\"content\":\"CACHED\"}]}" "$MOCK$path")
+  [[ "$c" == 200 ]] || fail "12b stream $stream $path: status $c, $(cat "$W/llm")"
+  wait_spent $(( s0 + 55 )) "12b cache counts, stream $stream $path"
+done
+cache_prices null null; wait_policy '"mock/echo": [1000000u, 4000000u]'
+s0=$(spent)
+ask "$M" mock/echo CACHED >/dev/null; wait_spent $(( s0 + 102 )) "12b the same answer without cache prices: every input token at the input price"
+pass "12b cache prices: 55 units with them (chat completions and messages, buffered and streamed), 102 without"
 
 fresh
 # 14 · the price changes while a streamed answer is still running (its usage arrives 25 s after it starts):
@@ -273,11 +511,11 @@ s0=$(spent)
 ( ask "$M" mock/echo SLOW true >"$W/slow" ) &
 slow=$!
 sleep 2
-set_price 10 40; wait_policy '"mock/echo": 10000000u'
+set_price 10 40; wait_policy '"mock/echo": [10000000u'
 wait $slow
 for _ in $(seq 1 30); do [[ "$(spent)" != "$s0" ]] && break; sleep 1; done
 d=$(( $(spent) - ${s0:-0} ))
-set_price 1.00 4.00; wait_policy '"mock/echo": 1000000u'
+set_price 1.00 4.00; wait_policy '"mock/echo": [1000000u'
 [[ "$(cat "$W/slow")" == 200 && "$d" == 3 ]] || fail "14 price change during a stream: status $(cat "$W/slow"), charged $d units (want 3)"
 pass "14 price changed while a streamed answer ran: charged 3 units, the price when it started"
 
@@ -313,12 +551,6 @@ for _ in $(seq 1 30); do [[ "$(spent)" != "$s0" ]] && break; sleep 1; done
 d=$(( $(spent) - ${s0:-0} ))
 [[ "$c" == 200 && "$d" == 3 ]] || fail "17 routed stream without usage: status $c, charged $d (want 3)"
 pass "17 a routed stream with include_usage false is charged (3 units)"
-# 18 · a routed stream cut off before its token counts is not charged, like a direct one (check 11)
-s0=$(spent)
-route_ask "$M" r18 '{"model":"auto","stream":true,"messages":[{"role":"user","content":"python CUT"}]}' >/dev/null || true
-sleep 5
-[[ "$(spent)" == "$s0" ]] || fail "18 a cut-off routed stream was charged: $(( $(spent) - ${s0:-0} ))"
-pass "18 a routed stream cut off before its token counts is not charged (same as a direct one)"
 at_case_where 19 AT-GHSA-xc9f-qph6-mm88
 # 19 · while a dollar cap exists (its route policy has a transformation), a client's x-ambit-route is still removed
 #      ("python" routes to the priced mock-echo; the default, mock-unpriced, is refused to the capped group)
@@ -368,7 +600,7 @@ new_minute; m=$(minute); codes=""
 for i in 1 2 3 4 5 6; do codes+="$(ask_m "$M" mock/echo "a$i") "; done
 ra=$(retry_after a4); used=$(rpm_used ml-research user09@example.com "$m"); left=$(( m + 60 - $(date -u +%s) + 1 ))
 [[ "$codes" == "200 200 200 429 429 429 " && "$used" == 6 ]] || fail "20a per minute 3: $codes counter $used (want 3 x 200, 3 x 429, 6)"
-grep -q '"code":"budget_exceeded"' "$W/m-a4" && grep -q 'per minute' "$W/m-a4" || fail "20a refusal body: $(cat "$W/m-a4")"
+grep -q '"code":"budget_exceeded"' "$W/m-a4" && grep -q 'per minute, day, week or month' "$W/m-a4" || fail "20a refusal body: $(cat "$W/m-a4")"
 (( ra >= 1 && ra <= 60 && ra <= left + 3 )) || fail "20a Retry-After $ra, want 1..60 and at most the $left s left in the minute"
 qlim20="SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since_rpm' AND LogAttributes['ambit.limit'] = 'user:requests:minute' AND LogAttributes['ambit.limit_group'] = 'ml-research' AND LogAttributes['jwt.email'] = 'user09@example.com' AND (LogAttributes['http.status'] = '429' OR LogAttributes['http.response.status_code'] = '429')"
 wait_for 120 '[[ $(ch "$qlim20") == 3 ]]' || fail "20a the three minute refusals are not recorded exactly once each with limit user:requests:minute and group ml-research: $(ch "$qlim20")"
@@ -411,14 +643,23 @@ new_minute; f3=$(ask_m "$M" mock/echo f3); rb=$(retry_after f3)
 [[ "$f1/$f2/$f3" == "200/429/429" ]] && (( ra <= 60 && rb > 60 )) ||
   fail "20f day and minute both used up: $f1/$f2/$f3, Retry-After $ra then $rb (want 200/429/429, at most 60, then over 60)"
 echo "PASS 20f day and minute limits both used up: Retry-After $ra s (the minute), then $rb s in the next minute (the day)"
-# g) the counters are in Valkey without persistence: a restart forgets this minute's count (docs/budgets.md)
-flush; budget_ml "userRequestsPerMinute: 1"
-wait_rl "$NS" "ambit-llm.rpm_group_ml-research.rpm_user: unit=MINUTE requests_per_unit=1,"
-new_minute; g1=$(ask_m "$M" mock/echo g1); g2=$(ask_m "$M" mock/echo g2)
-kubectl -n "$NS" rollout restart deploy/ambit-valkey >/dev/null; kubectl -n "$NS" rollout status deploy/ambit-valkey --timeout=120s >/dev/null
-g3=""; for _ in $(seq 1 20); do g3=$(ask_m "$M" mock/echo g3); [[ "$g3" == 200 ]] && break; sleep 2; done
-[[ "$g1/$g2/$g3" == "200/429/200" ]] || fail "20g Valkey restart: $g1/$g2/$g3 (want 200/429/200)"
+# g) the counters are on a volume: a restart keeps the day's count (docs/budgets.md, limits.valkey.persistence). A day
+#    limit, so that the end of a minute cannot change the result.
+flush; budget_ml "userRequestsPerDay: 1"
+wait_rl "$NS" "ambit-llm.group_ml-research.user: unit=DAY requests_per_unit=0,"   # the Budget's 1, minus one (as above)
+hold_for_midnight 300
+day=$(( $(date -u +%s) / 86400 * 86400 ))
+gkey="ambit-llm_group_ml-research_user_user09@example.com_$day"
+g1=$(ask_m "$M" mock/echo g1); g2=$(ask_m "$M" mock/echo g2)
+[[ "$g1/$g2" == "200/429" ]] || fail "20g day limit 1: $g1/$g2 (want 200/429)"
+before=$(valkey_cli GET "$gkey" 2>/dev/null | tr -d '\r')
+[[ -n "$before" && "$before" != 0 ]] || fail "20g the day counter in Valkey is '$before' before the restart"
+kubectl -n "$NS" rollout restart statefulset/ambit-valkey >/dev/null; kubectl -n "$NS" rollout status statefulset/ambit-valkey --timeout=120s >/dev/null
+after=$(valkey_cli GET "$gkey" 2>/dev/null | tr -d '\r')
+[[ "$after" == "$before" ]] || fail "20g the day counter after the Valkey restart is '$after', was '$before'"
+g3=""; for _ in $(seq 1 20); do g3=$(ask_m "$M" mock/echo g3); [[ "$g3" == 429 ]] && break; sleep 2; done
+[[ "$g3" == 429 ]] || fail "20g a call after the Valkey restart with the day limit used up got $g3 (want 429; calls pass until the ratelimit service connects again)"
 kubectl -n "$NS" delete "budgets.$G" ml --ignore-not-found >/dev/null
-pass "20g a Valkey restart forgets the minute's count: $g1, $g2, then $g3 after the restart"
+pass "20g a Valkey restart keeps the day's count: $g1, $g2, the counter is $before before and $after after the restart, then $g3"
 
 done_step 8

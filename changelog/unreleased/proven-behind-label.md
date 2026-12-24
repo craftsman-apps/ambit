@@ -1,1 +1,0 @@
-- The Ambit Proven report no longer calls a part "behind" when it is on the newest upstream version and only waits for an upstream security fix. It shows "Waiting on upstream" instead.

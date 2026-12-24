@@ -65,6 +65,8 @@ type Catalog struct {
 	Hydra *oauth.HydraAdmin
 	// OAuthIssuer and OAuthResource are the issuer (https://<authHost>) and the MCP URL of the public route: what the probe tokens of a key rotation name.
 	OAuthIssuer, OAuthResource string
+	// OAuthGrantDays is oauth.maxGrantDays, for the person page; 0: a grant has no age limit, or sign-in for apps is off.
+	OAuthGrantDays int
 	// HydraPublic is Hydra's public address (for the public key list of the status call).
 	HydraPublic string
 	LLMURL      string
@@ -74,6 +76,8 @@ type Catalog struct {
 	Groups *GroupStore
 	// Approvers remembers who signed in as an approver or admin, for the request form's warning; nil means nobody is known.
 	Approvers *ApproverStore
+	// Erased reads who was erased from capture: the person and App pages leave them out. It holds with capture off too.
+	Erased *CaptureKeys
 	// Conns serves "My connections" and the connect flow; nil when no grants namespace is configured.
 	Conns *Connections
 	// SCIM receives users from the identity provider and offboards deactivated ones; nil without Conns.
@@ -328,6 +332,8 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 		mux.HandleFunc("GET /api/apps", adminRead(c.listApps))
 		mux.HandleFunc("GET /api/presets", adminRead(c.listPresets))
 		mux.HandleFunc("GET /api/apps/unfinished", adminRead(c.unfinished))
+		// Under /page so that an app named "unfinished" has a page too.
+		mux.HandleFunc("GET /api/apps/{name}/page", adminRead(c.appPage))
 		mux.HandleFunc("GET /api/servers/{name}/access", adminRead(c.serverAccess))
 		mux.HandleFunc("POST /api/apps/from-preset", apps(c.addFromPreset))
 		mux.HandleFunc("POST /api/apps/unfinished/{op}/finish", apps(c.finishUnfinished))
@@ -346,6 +352,10 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 		})
 	}
 	mux.HandleFunc("GET /api/groups", admin(c.listGroups))
+	if c.Keys != nil { // the person records are kept with the personal keys
+		mux.HandleFunc("GET /api/people/{id}", admin(c.personPage))
+		mux.HandleFunc("POST /api/people/lookup", allow("only admins can see this", c.personLookup, RoleAdmin))
+	}
 	if c.Tools != nil {
 		mux.HandleFunc("PUT /api/servers/{name}/tool-reader", allow("only admins can choose a tool reader", func(w http.ResponseWriter, r *http.Request, s Session) {
 			if err := c.Tools.SetReader(r.Context(), s, r.PathValue("name")); err != nil {
@@ -434,6 +444,10 @@ func (c *Catalog) config(w http.ResponseWriter, r *http.Request, s Session) {
 			cfg.Pending = &pm
 		}
 	}
+	if !decides(s) {
+		writeJSON(w, http.StatusOK, catalogConfig(cfg))
+		return
+	}
 	writeJSON(w, http.StatusOK, cfg)
 }
 
@@ -454,8 +468,14 @@ func (c *Catalog) publishedRulesVersion(r *http.Request) string {
 	return c.accessModeData(r).Data["rulesVersion"]
 }
 
+const changesForAdmins = "only admins can see the open configuration changes"
+
 // changes lists the console's open pull requests, so admins see what is waiting for review.
-func (c *Catalog) changes(w http.ResponseWriter, r *http.Request, _ Session) {
+func (c *Catalog) changes(w http.ResponseWriter, r *http.Request, s Session) {
+	if !seesAll(s) {
+		writeErr(w, http.StatusForbidden, changesForAdmins)
+		return
+	}
 	if c.GitOps == nil {
 		writeJSON(w, http.StatusOK, []PullRequest{})
 		return
@@ -584,7 +604,15 @@ func (c *Catalog) listModels(w http.ResponseWriter, r *http.Request, s Session) 
 		}
 		out = append(out, v)
 	}
-	writeJSON(w, http.StatusOK, out)
+	if seesAll(s) {
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	own := []CatalogModel{}
+	for _, v := range out {
+		own = append(own, catalogModel(v, s))
+	}
+	writeJSON(w, http.StatusOK, own)
 }
 
 func ruleView(ar v1.AccessRule) RuleView {
@@ -600,10 +628,20 @@ func ruleView(ar v1.AccessRule) RuleView {
 	return v
 }
 
-func (c *Catalog) listRules(w http.ResponseWriter, r *http.Request, _ Session) {
+func (c *Catalog) listRules(w http.ResponseWriter, r *http.Request, s Session) {
 	_, rs, err := c.load(r)
 	if err != nil {
 		serverErr(w, err)
+		return
+	}
+	if !seesAll(s) {
+		own := []CatalogRule{}
+		for _, ar := range rs {
+			if ruleApplies(ar.Spec, s) {
+				own = append(own, catalogRule(ruleView(ar), s))
+			}
+		}
+		writeJSON(w, http.StatusOK, own)
 		return
 	}
 	out := []RuleView{}
@@ -613,15 +651,22 @@ func (c *Catalog) listRules(w http.ResponseWriter, r *http.Request, _ Session) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (c *Catalog) getRule(w http.ResponseWriter, r *http.Request, _ Session) {
+func (c *Catalog) getRule(w http.ResponseWriter, r *http.Request, s Session) {
 	ms, rs, err := c.load(r)
 	if err != nil {
 		serverErr(w, err)
 		return
 	}
-	i := slices.IndexFunc(rs, func(ar v1.AccessRule) bool { return ar.Name == r.PathValue("name") })
+	// A rule that does not apply to the reader answers like one that does not exist.
+	i := slices.IndexFunc(rs, func(ar v1.AccessRule) bool {
+		return ar.Name == r.PathValue("name") && (seesAll(s) || ruleApplies(ar.Spec, s))
+	})
 	if i < 0 {
 		writeErr(w, http.StatusNotFound, "no access rule named "+r.PathValue("name"))
+		return
+	}
+	if !seesAll(s) { // the merged expression names the groups and people of every rule
+		writeJSON(w, http.StatusOK, catalogRule(ruleView(rs[i]), s))
 		return
 	}
 	// The same Compile the controller runs, so the console shows exactly what the gateway enforces.

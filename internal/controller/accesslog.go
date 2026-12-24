@@ -260,6 +260,7 @@ func (r *Reconciler) writeAccessLogOnly(ctx context.Context, mode, rulesVersion 
 			captureErrors.Inc()
 			log.FromContext(ctx).Error(err, "the capture windows could not be read: the access-log policy is written without the tracing block")
 			cb, readFailed = nil, true
+			r.captureRetry()
 		}
 	}
 	var written []gated
@@ -275,7 +276,7 @@ func (r *Reconciler) writeAccessLogOnly(ctx context.Context, mode, rulesVersion 
 		if err := r.Get(ctx, client.ObjectKeyFromObject(p), current); err != nil && !apierrors.IsNotFound(err) {
 			return nil, err
 		}
-		if err := r.Patch(ctx, p, client.Apply, fieldOwner, client.ForceOwnership); err != nil {
+		if err := r.apply(ctx, current, p); err != nil {
 			r.captureNotWritten(ctx, cb)
 			return nil, err
 		}

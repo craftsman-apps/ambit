@@ -46,11 +46,14 @@ const (
 	CaptureViewed     Event = "capture_viewed"
 	CaptureDownloaded Event = "capture_downloaded"
 	CaptureBulkLimit  Event = "capture_bulk_limit_reached"
+	// Budget threshold events: one message each, never merged.
+	BudgetWarning Event = "budget_warning"
+	BudgetReached Event = "budget_reached"
 )
 
 // AllEvents lists every event name, in the order of the docs.
 func AllEvents() []Event {
-	return []Event{ServerRequestWaiting, ServerToolsChanged, AddressHeld, CaptureStarted, CaptureStopped, CaptureEnded, CaptureViewed, CaptureDownloaded, CaptureBulkLimit}
+	return []Event{ServerRequestWaiting, ServerToolsChanged, AddressHeld, CaptureStarted, CaptureStopped, CaptureEnded, CaptureViewed, CaptureDownloaded, CaptureBulkLimit, BudgetWarning, BudgetReached}
 }
 
 const (
@@ -64,14 +67,28 @@ const (
 // Message is the JSON body of the POST. Every field is public API. A Slack-style incoming webhook accepts it as it is: it reads
 // `text` and ignores the rest. A message has no content of a session, no key and no name of a captured person.
 type Message struct {
-	Text   string    `json:"text"`             // one plain line
-	Event  Event     `json:"event"`            // the name above
-	Time   time.Time `json:"time"`             // when the message was made, RFC 3339 in UTC
-	Count  int       `json:"count"`            // how many triggers the message stands for: 1, or the sum of a merged hour
-	Link   string    `json:"link"`             // the console page of the item
-	Actor  string    `json:"actor,omitempty"`  // capture events: the admin who acted
-	Scope  string    `json:"scope,omitempty"`  // capture events: the kind of scope: people, groups, agents, servers or models
-	Window string    `json:"window,omitempty"` // capture events: the name of the window
+	Text    string    `json:"text"`              // one plain line
+	Event   Event     `json:"event"`             // the name above
+	Time    time.Time `json:"time"`              // when the message was made, RFC 3339 in UTC
+	Count   int       `json:"count"`             // how many triggers the message stands for: 1, or the sum of a merged hour
+	Link    string    `json:"link"`              // the console page of the item
+	Actor   string    `json:"actor,omitempty"`   // capture events: the admin who acted
+	Scope   string    `json:"scope,omitempty"`   // capture events: the kind of scope: people, groups, agents, servers or models
+	Window  string    `json:"window,omitempty"`  // capture events: the name of the window
+	Budget  string    `json:"budget,omitempty"`  // budget events: the Budget's name, cleaned
+	Percent int       `json:"percent,omitempty"` // budget events: the threshold that was passed, 1 to 100
+	Limit   string    `json:"limit,omitempty"`   // budget events: the limit label, e.g. group:dollars:month
+}
+
+// BudgetEvent is what a Budget alert hands to Budget. It holds no person, no email and no amount.
+type BudgetEvent struct {
+	Event   Event     // BudgetWarning (below 100) or BudgetReached (100)
+	Budget  string    // the Budget's name
+	Limit   string    // label of the limit: group:dollars:month, group:dollars:week, group:dollars:day or group:requests:day
+	Window  string    // day, week or month
+	What    string    // requests or dollars
+	Percent int       // the threshold that was passed
+	Ends    time.Time // when the window ends, UTC
 }
 
 // CaptureWindowPath is the console page of a capture window, before the window name. P6 registers this address.
@@ -315,6 +332,23 @@ func (n *Notifier) roll(ev Event, s *kindState, now time.Time) {
 	}
 	*s = kindState{start: now, sent: 1}
 	n.enqueue(n.build(ev, c, now, CaptureEvent{}))
+}
+
+// Sends reports whether a kind of event is on. A nil notifier (notifications off) sends nothing.
+func (n *Notifier) Sends(ev Event) bool { return n != nil && n.cfg.Events[ev] }
+
+// Budget sends one message for a Budget threshold, at once: never merged and never limited. A nil notifier or an
+// event outside notifications.events sends nothing.
+func (n *Notifier) Budget(e BudgetEvent) {
+	if n == nil || (e.Event != BudgetWarning && e.Event != BudgetReached) || !n.cfg.Events[e.Event] {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closing {
+		return
+	}
+	n.enqueue(n.buildBudget(e, n.cfg.Now()))
 }
 
 // Capture sends one message for a capture event, at once: never merged, never limited.

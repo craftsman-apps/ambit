@@ -44,4 +44,10 @@
         <number_of_free_entries_in_pool_to_lower_max_size_of_merge>4</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
         <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>4</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
     </merge_tree>
+    <!-- No crash reports and no reports of logical errors to ClickHouse's maker (the server's own config.xml has both on). -->
+    <send_crash_reports>
+        <enabled>false</enabled>
+        <send_logical_errors>false</send_logical_errors>
+        <endpoint remove="1"/>
+    </send_crash_reports>
 </clickhouse>

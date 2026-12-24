@@ -56,3 +56,47 @@ func TestBudgetsThatDoNotFitAreShownOnTheBudget(t *testing.T) {
 		}
 	}
 }
+
+// Each week and month limit has its own number, so the Audit fields of many Budgets would pass the size the API server
+// takes for an expression. They list the enforced Budgets only, and the pass writes its policies and every status.
+func TestAuditFieldsOfManyBudgetsFit(t *testing.T) {
+	needEnv(t)
+	for _, mode := range []string{"", "audit"} {
+		t.Run("mode "+mode, func(t *testing.T) {
+			ns := "ambit-budget-many" + mode
+			namespace(t, ns)
+			ctx := t.Context()
+			createBase(t, ns)
+			for i := range 45 {
+				b := &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("b%02d", i), Namespace: ns},
+					Spec: v1.BudgetSpec{Group: fmt.Sprintf("group-%02d", i), GroupDollarsPerMonth: "5000", UserDollarsPerMonth: "100"}}
+				if err := envClient.Create(ctx, b); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, AccessMode: mode,
+				RateLimit: RateLimit{Service: "ambit-ratelimit", Port: 8081, FailureMode: "FailOpen"}}
+			if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{BudgetPolicyName, AccessLogPolicy} {
+				if _, err := genGet(ctx, ns, "AgentgatewayPolicy", name); err != nil {
+					t.Fatalf("policy %s: %v", name, err)
+				}
+			}
+			var l v1.BudgetList
+			if err := envClient.List(ctx, &l, client.InNamespace(ns)); err != nil {
+				t.Fatal(err)
+			}
+			reasons := map[string]int{}
+			for _, b := range l.Items {
+				if c := meta.FindStatusCondition(b.Status.Conditions, "Ready"); c != nil {
+					reasons[c.Reason]++
+				}
+			}
+			if reasons["Enforced"] != 8 || reasons["TooManyLimits"] != 37 {
+				t.Fatalf("%v", reasons)
+			}
+		})
+	}
+}

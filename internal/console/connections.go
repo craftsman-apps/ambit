@@ -160,7 +160,7 @@ func (c *Connections) list(w http.ResponseWriter, r *http.Request, s Session) {
 			Revocable: conn.Spec.RevocationURL != "", ConnectURL: c.connectURL(conn.Name), Servers: []string{}}
 		for _, g := range grants {
 			if g.Connection == conn.Name {
-				v.State, v.Error, v.ConnectedAt, v.CheckedAt = g.State, g.Error, g.ConnectedAt, g.CheckedAt
+				v.State, v.Error, v.ConnectedAt, v.CheckedAt = g.State, grantErrorFor(s, g.Error), g.ConnectedAt, g.CheckedAt
 			}
 		}
 		for _, srv := range servers.Items {
@@ -424,7 +424,14 @@ func (c *Connections) disconnect(w http.ResponseWriter, r *http.Request, s Sessi
 		return same && grantMatches(cur, s.Person, legacyNow)
 	})
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "the provider did not confirm the revocation, so the grant was kept: "+err.Error())
+		msg := "the provider did not confirm the revocation, so the grant was kept"
+		if seesAll(s) {
+			msg += ": " + err.Error()
+		} else {
+			msg += ". Try again later, or ask an admin"
+			slog.Warn("revocation not confirmed", "connection", g.Connection, "user", s.Email, "err", err)
+		}
+		writeErr(w, http.StatusBadGateway, msg)
 		return
 	}
 	if !deleted {
@@ -533,7 +540,7 @@ func (c *Connections) renewLocked(ctx context.Context, g *Grant, force bool) (st
 		return "", g, nil
 	}
 	if g.Resource != conn.Spec.Resource || g.ServerURL != conn.Spec.ServerURL {
-		g.State, g.Error = grantBrokenState, "the app's server changed; reconnect"
+		g.State, g.Error = grantBrokenState, grantServerChanged
 		return "", g, c.Store.Put(ctx, g)
 	}
 	valid := g.Expiry.IsZero() || c.now().Add(time.Minute).Before(g.Expiry)
@@ -541,7 +548,7 @@ func (c *Connections) renewLocked(ctx context.Context, g *Grant, force bool) (st
 		if valid { // nothing to renew with: use it until it expires, even on a forced check
 			return g.AccessToken, g, nil
 		}
-		g.State, g.Error = grantBrokenState, "access expired and the app gave no way to renew it; reconnect"
+		g.State, g.Error = grantBrokenState, grantNotRenewable
 		return "", g, c.Store.Put(ctx, g)
 	}
 	if !force && valid {
@@ -566,7 +573,7 @@ func (c *Connections) refresh(ctx context.Context, conn *v1.Connection, g *Grant
 		return "", g, err
 	}
 	if err != nil {
-		g.State, g.Error = grantBrokenState, "the provider refused to renew access: "+short(redactTokens(err.Error(), g))
+		g.State, g.Error = grantBrokenState, grantRefused+": "+short(redactTokens(err.Error(), g))
 		slog.Warn("grant broken", "connection", g.Connection, "user", g.Email, "err", redactTokens(err.Error(), g))
 		return "", g, c.Store.Put(ctx, g)
 	}

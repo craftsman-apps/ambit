@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -108,7 +109,8 @@ func TestUpgradeWarnsThatTheAuditTrailTurnsOn(t *testing.T) {
 		{name: "nothing stored", warn: true, stor: true},
 		{name: "stored false", values: map[string]map[string]any{"ambit/user": ev(false)}},
 		{name: "stored true", values: map[string]map[string]any{"ambit/user": ev(true)}},
-		{name: "the release runs it already", values: map[string]map[string]any{"ambit/user": other, "ambit/all": ev(true)}},
+		// limits.enabled: the bundled Valkey gets a volume at this upgrade, so it needs the StorageClass.
+		{name: "the release runs it already", values: map[string]map[string]any{"ambit/user": other, "ambit/all": ev(true)}, stor: true},
 		{name: "-f without the key", values: map[string]map[string]any{"ambit/user": ev(false)}, file: "limits:\n  enabled: true\n", warn: true, stor: true},
 		{name: "-f with false", values: map[string]map[string]any{"ambit/user": other}, file: fileOff},
 		{name: "stored null (Helm drops the default: it stays off)", values: map[string]map[string]any{"ambit/user": {"evidence": map[string]any{"enabled": nil}}}},
@@ -165,7 +167,8 @@ func TestUpgradeAuditWarningWithAnExternalClickHouse(t *testing.T) {
 	r.helm.list = installed("0.4.0", "deployed", time.Now())
 	r.helm.values = map[string]map[string]any{"ambit/user": {"evidence": map[string]any{"clickhouse": map[string]any{"external": map[string]any{"host": "ch.example.com"}}}}}
 	code, s := r.run("upgrade", "--yes")
-	if code != 0 || !strings.Contains(s, "The audit trail turns on with this upgrade") || strings.Contains(s, "2 GiB") || strings.Contains(s, "StorageClass") {
+	if code != 0 || !strings.Contains(s, "The audit trail turns on with this upgrade") || !strings.Contains(s, "the collector starts (512Mi memory limit)") ||
+		strings.Contains(s, "2 GiB") || strings.Contains(s, "StorageClass") {
 		t.Fatalf("exit %d\n%s", code, s)
 	}
 	if strings.Contains(s, "ch.example.com") {
@@ -327,6 +330,16 @@ func TestUpgradeNotesMatchTheDocs(t *testing.T) {
 			t.Errorf("upgradeNotes is not in release order at %s", n.version)
 		}
 	}
+	// From 0.10.0 on every section with a release in its heading has a line, so that `ambit upgrade` names it.
+	listed := map[string]bool{}
+	for _, n := range upgradeNotes {
+		listed[n.heading] = true
+	}
+	for _, m := range regexp.MustCompile(`(?m)^## (.*\((\d+\.\d+\.\d+)\))$`).FindAllStringSubmatch(string(b), -1) {
+		if !semverLess(m[2], "0.10.0") && !listed[m[1]] {
+			t.Errorf("upgradeNotes has no line for the section %q of docs/upgrading.md", m[1])
+		}
+	}
 	if got := upgradeLinks("0.2.0", "0.4.0"); len(got) != 3 || !strings.Contains(got[1], "#to-the-release-with-access-rules-that-name-people") ||
 		!strings.Contains(got[2], "#to-the-release-with-agentgateway-v170") {
 		t.Fatalf("links = %q", got)
@@ -440,6 +453,20 @@ func TestUpgradeLinksTo090NameTheShortListAndEverySection(t *testing.T) {
 	}
 	if got := upgradeLinks("0.8.2", "0.8.3"); len(got) != 0 {
 		t.Errorf("a target of 0.8.3 gets 0.9.0 notes: %q", got)
+	}
+}
+
+// An upgrade from before 0.10.0 does not restart the gateway pods, so an event stream that is open stays open: the CLI
+// names the restart command, in the release's namespace.
+func TestUpgradeNamesTheGatewayRestartFor0100(t *testing.T) {
+	const cmd = "kubectl -n team-ambit rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'"
+	if got := restartNote("0.9.0", "0.10.0", "team-ambit"); !strings.Contains(got, cmd) {
+		t.Errorf("0.9.0 to 0.10.0: %q, want the command %q", got, cmd)
+	}
+	for _, v := range [][2]string{{"0.10.0", "0.10.0"}, {"0.10.0", "0.11.0"}, {"0.8.2", "0.9.0"}} {
+		if got := restartNote(v[0], v[1], "team-ambit"); got != "" {
+			t.Errorf("%s to %s: %q, want nothing", v[0], v[1], got)
+		}
 	}
 }
 
@@ -808,5 +835,106 @@ func TestUpgradeWarnsThatTheChartRefusesAnEmptyGatewayNamespaces(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// 0.10.0: the bundled Valkey gets a volume. The upgrade says so before the question, unless it has one already or needs none.
+func TestUpgradeWarnsAboutTheValkeyVolume(t *testing.T) {
+	const gets = "keeps the budget counters on a volume since 0.10.0"
+	limits := func(valkey map[string]any) map[string]any {
+		return map[string]any{"evidence": map[string]any{"enabled": false}, "limits": map[string]any{"enabled": true, "valkey": valkey}}
+	}
+	for _, tc := range []struct {
+		name, from string
+		values     map[string]any
+		warn       bool
+	}{
+		{"from 0.9.0 with limits", "0.9.0", limits(nil), true},
+		{"from 0.10.0", "0.10.0", limits(nil), false},
+		{"limits off", "0.9.0", map[string]any{"evidence": map[string]any{"enabled": false}}, false},
+		{"external Valkey", "0.9.0", limits(map[string]any{"external": map[string]any{"address": "vk:6379"}}), false},
+		{"volume off", "0.9.0", limits(map[string]any{"persistence": map[string]any{"enabled": false}}), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInstallRig(t)
+			version = "0.10.0" // the CLI, and so the chart it installs; the rig puts the old value back
+			r.helm.list, r.helm.values = installed(tc.from, "deployed", time.Now()), map[string]map[string]any{"ambit/user": tc.values}
+			r.ctrl = fakeCtrl(nil)
+			code, s := r.run("upgrade", "--yes")
+			if got := strings.Contains(s, gets); code != 0 || got != tc.warn || strings.Contains(s, "no default StorageClass") != tc.warn || strings.Contains(s, "removes the volume") {
+				t.Errorf("exit %d, warning = %v, want %v\n%s", code, got, tc.warn, s)
+			}
+		})
+	}
+}
+
+// An upgrade that turns the volume off says that its data goes.
+func TestUpgradeWarnsThatTheValkeyVolumeIsRemoved(t *testing.T) {
+	limits := func(valkey map[string]any) map[string]any {
+		return map[string]any{"evidence": map[string]any{"enabled": false}, "limits": map[string]any{"enabled": true, "valkey": valkey}}
+	}
+	for name, tc := range map[string]struct {
+		file string
+		warn bool
+	}{
+		"volume off":      {"evidence: {enabled: false}\nlimits: {enabled: true, valkey: {persistence: {enabled: false}}}\n", true},
+		"limits off":      {"evidence: {enabled: false}\nlimits: {enabled: false}\n", true},
+		"external Valkey": {"evidence: {enabled: false}\nlimits: {enabled: true, valkey: {external: {address: \"vk:6379\"}}}\n", true},
+		"volume kept":     {"evidence: {enabled: false}\nlimits: {enabled: true}\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRig(t)
+			version = "0.10.0"
+			r.helm.list, r.helm.values = installed("0.10.0", "deployed", time.Now()), map[string]map[string]any{"ambit/user": limits(nil), "ambit/all": limits(nil)}
+			os.WriteFile(r.path("f.yaml"), []byte(tc.file), 0o600)
+			code, s := r.run("upgrade", "--yes", "-f", r.path("f.yaml"))
+			if got := strings.Contains(s, "removes the volume of the bundled Valkey"); code != 0 || got != tc.warn {
+				t.Errorf("exit %d, warning = %v, want %v\n%s", code, got, tc.warn, s)
+			}
+		})
+	}
+}
+
+// 0.10.0: the sections of this release stand together under one short list, and an upgrade from 0.9.0 names the list first
+// and then every one of them.
+func TestUpgradeLinksTo0100NameTheShortListAndEverySection(t *testing.T) {
+	b, err := os.ReadFile("../../docs/upgrading.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var headings []string
+	start, ended := -1, false
+	for i, l := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(l, "## ") {
+			continue
+		}
+		if !strings.HasSuffix(l, "(0.10.0)") {
+			ended = start >= 0
+			continue
+		}
+		if ended {
+			t.Errorf("line %d: %q stands apart from the other 0.10.0 sections", i+1, l)
+		}
+		if start < 0 {
+			start = i
+		}
+		headings = append(headings, strings.TrimPrefix(l, "## "))
+	}
+	const first = "To 0.10.0: what to do, in order (0.10.0)"
+	if len(headings) == 0 || headings[0] != first {
+		t.Fatalf("the first 0.10.0 section is not the short list: %q", headings)
+	}
+	got := upgradeLinks("0.9.0", "0.10.0")
+	if len(got) != len(headings)+1 { // the line that introduces them, and each section of 0.10.0
+		t.Fatalf("%d links, want %d (one for each (0.10.0) heading of docs/upgrading.md): %q", len(got), len(headings)+1, got)
+	}
+	if want := first + ": https://ambitproject.dev/docs/upgrading#to-0100-what-to-do-in-order-0100"; !strings.HasSuffix(got[1], want) {
+		t.Errorf("first link = %q, want it to end with %q", got[1], want)
+	}
+	all := strings.Join(got, "\n") + "\n"
+	for _, h := range append(headings, "To the release that keeps only a hash of the first admin password (0.10.0)") {
+		if !strings.Contains(all, h+": https://ambitproject.dev/docs/upgrading#"+anchor(h)+"\n") {
+			t.Errorf("no link for the section %q", h)
+		}
 	}
 }

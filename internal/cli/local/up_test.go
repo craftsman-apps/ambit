@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/craftsman-apps/ambit/internal/adminpw"
 	"github.com/craftsman-apps/ambit/internal/cli/kindx"
 	"github.com/craftsman-apps/ambit/internal/cli/out"
 )
@@ -71,12 +72,12 @@ func (k *fakeKind) LoadArchive(_, path string) error {
 }
 
 type fakeOps struct {
-	name     string
-	labels   bool
-	calls    []string
-	secret   bool
-	applied  [][]byte
-	password string
+	name      string
+	labels    bool
+	calls     []string
+	secret    bool
+	applied   [][]byte
+	adminHash []byte // what the cluster got: a hash only
 	// installed is the chart version of the release ambit ("" none); installedErr fails the lookup.
 	installed    string
 	installedErr error
@@ -129,8 +130,10 @@ func (o *fakeOps) WaitReady(_ context.Context, kind, name string, _ time.Duratio
 func (o *fakeOps) InstalledVersion(context.Context) (string, error) {
 	return o.installed, o.installedErr
 }
-func (o *fakeOps) AdminPassword(context.Context) (string, error) {
-	return o.password, o.errs["AdminPassword"]
+func (o *fakeOps) SetAdminPassword(_ context.Context, hash []byte) error {
+	o.calls = append(o.calls, "admin password")
+	o.adminHash = hash
+	return o.errs["SetAdminPassword"]
 }
 
 // fakeGateway answers Dex and the chat API like a local install; refuse lists models whose calls get HTTP 429.
@@ -180,7 +183,7 @@ func newRig(t *testing.T, tty bool, refuse ...string) *rig {
 }
 
 func newRigOn(t *testing.T, tty bool, port int) *rig {
-	r := &rig{kind: &fakeKind{}, ops: &fakeOps{name: "ambit", labels: true, password: "Local-Admin-Password-1"}, out: &bytes.Buffer{}}
+	r := &rig{kind: &fakeKind{}, ops: &fakeOps{name: "ambit", labels: true}, out: &bytes.Buffer{}}
 	kubeconfig := filepath.Join(t.TempDir(), "config")
 	r.env = &Env{
 		Store:       Store{Dir: t.TempDir()},
@@ -197,6 +200,7 @@ func newRigOn(t *testing.T, tty bool, port int) *rig {
 		ModelsURL:    "http://127.0.0.1:" + itoa(port) + "/models",
 		CRDBundle:    []byte("kind: CustomResourceDefinition"),
 		Kubeconfig:   kubeconfig,
+		NewPassword:  func() string { return "Local-Admin-Password-1" },
 		ModelWait:    time.Second, CallLimit: 2 * time.Second, CallEvery: 10 * time.Millisecond,
 	}
 	r.p = out.New(out.Options{Out: r.out, Err: r.out, TTY: tty}, &out.Redactor{})
@@ -223,13 +227,16 @@ func TestUpFreshWithTestModel(t *testing.T) {
 	for _, want := range []string{"✓ Preflight", "✓ Cluster ambit (created)", "✓ CRDs", "  waiting for ambit-console-1",
 		"✓ Charts ambit-crds and ambit", "✓ Model local-test (test model)", "Using a test model that repeats your message",
 		"✓ Rule everyone-local", "✓ Test call", "local/echo answered: You said: Say hello in five words.",
-		"Console:  http://console.localtest.me:", "Password: run `ambit local password`"} {
+		"Console:  http://console.localtest.me:", "Password: not shown. Set a new one with `ambit local password`"} {
 		if !strings.Contains(o, want) {
 			t.Errorf("output has no %q:\n%s", want, o)
 		}
 	}
 	if strings.Contains(o, "Local-Admin-Password-1") || strings.Contains(o, "token-for-test") {
 		t.Fatalf("a secret reached non-TTY output:\n%s", o)
+	}
+	if !adminpw.Check(r.ops.adminHash, "Local-Admin-Password-1") || strings.Contains(string(r.ops.adminHash), "Local-Admin-Password-1") {
+		t.Fatal("the cluster must get the hash of the password the summary would show, and never the password")
 	}
 	// The rule's Ready comes only once the gateway applied it: local up waits for it, so `ambit check` right after
 	// it passes H7.
@@ -410,7 +417,7 @@ func TestUpOpenRouterTriesNextCandidate(t *testing.T) {
 		!strings.Contains(o, "google/gemma-4-31b-it:free answered:") || strings.Contains(o, "0123456789abcdef") {
 		t.Fatalf("output:\n%s", o)
 	}
-	if r.ops.calls[2] != "secret ambit-llm-openrouter" {
+	if r.ops.calls[3] != "secret ambit-llm-openrouter" { // after crds, charts and the admin password
 		t.Fatalf("calls = %v", r.ops.calls)
 	}
 }
@@ -661,12 +668,12 @@ func TestResolveKey(t *testing.T) {
 }
 
 func TestCurlExample(t *testing.T) {
-	ps := curlExample("windows", 8080, "ambit", "local/echo")
+	ps := curlExample("windows", 8080, "local/echo")
 	if !strings.Contains(ps, "Invoke-RestMethod") || strings.Contains(ps, "sed") || strings.Contains(ps, "curl") {
 		t.Fatalf("PowerShell example:\n%s", ps)
 	}
-	sh := curlExample("linux", 18080, "ambit-cli-test", "local/echo")
-	if !strings.Contains(sh, "http://llm.localtest.me:18080/v1/chat/completions") || !strings.Contains(sh, "ambit local password --name ambit-cli-test") {
+	sh := curlExample("linux", 18080, "local/echo")
+	if !strings.Contains(sh, "http://llm.localtest.me:18080/v1/chat/completions") || strings.Contains(sh, "ambit local password") || strings.Contains(sh, `password="$PW"`) || !strings.Contains(sh, "password@-") {
 		t.Fatalf("sh example:\n%s", sh)
 	}
 }
@@ -734,6 +741,9 @@ func TestPassword(t *testing.T) {
 	r.env.Store.Write(State{Name: "ambit", Status: "ready", ContainerID: cid})
 	if err := Password(context.Background(), r.p, r.env, "ambit"); err != nil || r.out.String() != "Local-Admin-Password-1\n" {
 		t.Fatalf("err %v, output %q", err, r.out)
+	}
+	if !adminpw.Check(r.ops.adminHash, "Local-Admin-Password-1") || strings.Contains(string(r.ops.adminHash), "Local-Admin-Password-1") {
+		t.Fatal("the cluster must get the hash of the printed password and never the password")
 	}
 	r.env.Store.Remove("ambit")
 	if err := Password(context.Background(), r.p, r.env, "ambit"); err == nil {
@@ -881,7 +891,7 @@ func TestUpEveryStepErrorHasNextStep(t *testing.T) {
 		{"load archive", func(r *rig) { r.opts.DevArchives, r.kind.loadErr = []string{"console.tar"}, boom }},
 		{"CRDs", func(r *rig) { r.ops.errs = map[string]error{"ApplyCRDs": boom} }},
 		{"key lookup", func(r *rig) { r.ops.errs = map[string]error{"SecretExists": boom} }},
-		{"admin password", func(r *rig) { r.ops.errs = map[string]error{"AdminPassword": boom} }},
+		{"admin password", func(r *rig) { r.ops.errs = map[string]error{"SetAdminPassword": boom} }},
 		{"test model", func(r *rig) {
 			r.opts.NoKey = true
 			r.ops.applyErr = func([]byte) error { return boom }

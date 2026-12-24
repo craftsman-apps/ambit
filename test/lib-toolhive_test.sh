@@ -29,7 +29,7 @@ EOF
 chmod +x "$stub/kubectl"
 export PATH=$stub:$PATH FAKE=$stub/fake NS=ambit-system KUBECONFIG=$stub/none
 
-NEW=ghcr.io/stacklok/toolhive/proxyrunner:v0.80.0
+NEW=ghcr.io/stacklok/toolhive/proxyrunner:v0.81.0
 OLD=ghcr.io/stacklok/toolhive/proxyrunner:v0.79.1
 # deploy NAME IMAGE REPLICAS UPDATED AVAILABLE OWNER [GENERATION OBSERVED] -> one Deployment as JSON
 deploy() {
@@ -138,11 +138,11 @@ operator:
   toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.81.0 # the runner
   vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.81.0
 registryAPI:
-  image: ghcr.io/stacklok/thv-registry-api:v1.5.4
+  image: ghcr.io/stacklok/thv-registry-api:v1.9.0
 EOF
 tar -czf "$stub/th.tgz" -C "$chart" toolhive-operator
 got=$(export BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1; source test/lib.sh; FINISHED=1; toolhive_candidate_values "$stub/th.tgz")
-want=$'toolhive-operator:\n  operator:\n    image: ghcr.io/stacklok/toolhive/operator:v0.81.0\n    toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.81.0\n    vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.81.0'
+want=$'toolhive-operator:\n  operator:\n    image: ghcr.io/stacklok/toolhive/operator:v0.81.0\n    toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.81.0\n    vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.81.0\n  registryAPI:\n    image: ghcr.io/stacklok/thv-registry-api:v1.9.0'
 [[ "$got" == "$want" ]] || { echo "FAIL toolhive_candidate_values: got '$got'"; fails=$((fails + 1)); }
 sed -i.bak '/vmcpImage/d' "$chart/toolhive-operator/values.yaml"; tar -czf "$stub/th2.tgz" -C "$chart" toolhive-operator
 got=$(export BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1; source test/lib.sh; FINISHED=1; toolhive_candidate_values "$stub/th2.tgz" 2>&1 >/dev/null)

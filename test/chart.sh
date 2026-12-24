@@ -202,55 +202,65 @@ assert "passwordConnector" not in c["oauth2"] and "staticClients" not in c, c' "
 # The Gateway passes to Dex only the methods and parameters that Ambit's sign-in uses. The route, refusals and the
 # policy expressions are pinned here; test/step1.sh checks them on a gateway.
 dex_check() { # dex_check LABEL RENDER: the route and policies of that chart render
-  uv run --no-project --with pyyaml python -c "import sys,yaml,json
+  uv run --no-project --with pyyaml python -c '
+import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
-def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
-DEX_FILTER=[{'type':'RequestHeaderModifier','requestHeaderModifier':{'remove':['Range'],'set':[{'name':'Content-Type','value':'application/x-www-form-urlencoded'}]}}]
-DEX_BACK=[{'name':'ambit-dex','port':5556}]
-params=['back','client_id','code_challenge','code_challenge_method','connector_id','hmac','login','max_age','nonce','password','prompt','redirect_uri','remember_me','req','response_type','scope','state']
-names='['+','.join(json.dumps(x) for x in params)+']'
-q='(request.pathAndQuery.contains(\"?\") ? request.pathAndQuery.split(\"?\", 2)[1] : \"\")'
-names_expr=q+'.matches(\"^([^%]|%[0-9A-Fa-f]{2})*$\") && '+q+'.split(\"&\").all(p, p == \"\" || (url.decode(p.split(\"=\", 2)[0]).replace(\"+\", \" \") in '+names+'))'
-body_expr='request.method != \"POST\" || (string(request.body).matches(\"^([^%]|%[0-9A-Fa-f]{2})*$\") && string(request.body).split(\"&\").all(p, p == \"\" || (url.decode(p.split(\"=\", 2)[0]).replace(\"+\", \" \") in '+names+')))'
-limit='size(request.pathAndQuery) <= 2048'
-r=one('HTTPRoute','ambit-console')['spec']
-rules=r['rules']
-assert [x.get('name') for x in rules]==['dex-pages','dex-auth','dex-assets','dex-refused',None], [x.get('name') for x in rules]
-pages,auth,assets,refused,console=rules
-def matches(rule): return sorted((m.get('method',''),m['path']['type'],m['path']['value']) for m in rule['matches'])
-assert matches(pages)==[('GET','Exact','/dex/.well-known/openid-configuration'),('GET','Exact','/dex/approval'),('GET','Exact','/dex/keys'),('HEAD','Exact','/dex/.well-known/openid-configuration'),('HEAD','Exact','/dex/keys'),('POST','Exact','/dex/approval')], matches(pages)
-assert matches(auth)==[('GET','PathPrefix','/dex/auth'),('HEAD','PathPrefix','/dex/auth'),('POST','RegularExpression','^/dex/auth/[^/]+/login$')], matches(auth)
-assert matches(assets)==[('GET','PathPrefix','/dex/callback'),('GET','PathPrefix','/dex/static'),('GET','PathPrefix','/dex/theme'),('HEAD','PathPrefix','/dex/static'),('HEAD','PathPrefix','/dex/theme'),('POST','Exact','/dex/token'),('POST','PathPrefix','/dex/callback')], matches(assets)
-for rule in (pages,auth,assets):
-    assert all(m.get('method') in ('GET','HEAD','POST') for m in rule['matches']), rule
-    assert rule['filters']==DEX_FILTER and rule['backendRefs']==DEX_BACK and len(rule['backendRefs'])==1, rule
-assert refused['matches']==[{'path':{'type':'RegularExpression','value':'^/dex(/.*)?$'}}] and 'backendRefs' not in refused, refused
-assert console['matches']==[{'path':{'type':'RegularExpression','value':'^/.*$'}}] and console['backendRefs']==[{'name':'ambit-console','port':8080}], console
-# no other route of the render reaches Dex (the front door, extra hosts, GitOps and OAuth values included)
+def one(kind,name): return [x for x in docs if x["kind"]==kind and x["metadata"]["name"]==name][0]
+DEX_FILTER=[{"type":"RequestHeaderModifier","requestHeaderModifier":{"remove":["Range"],"set":[{"name":"Content-Type","value":"application/x-www-form-urlencoded"}]}}]
+DEX_BACK=[{"name":"ambit-dex","port":5556}]
+params=["back","client_id","code_challenge","code_challenge_method","connector_id","hmac","login","max_age","nonce","password","prompt","redirect_uri","remember_me","req","response_type","scope","state"]
+names="["+",".join(json.dumps(x) for x in params)+"]"
+q="(request.pathAndQuery.contains(\"?\") ? request.pathAndQuery.split(\"?\", 2)[1] : \"\")"
+names_expr=q+".matches(\"^([^%]|%[0-9A-Fa-f]{2})*$\") && "+q+".split(\"&\").all(p, p == \"\" || (url.decode(p.split(\"=\", 2)[0]).replace(\"+\", \" \") in "+names+"))"
+seg="request.path.split(\"/\")[3]"
+login=("request.path.split(\"/\").size() == 5 && request.path.split(\"/\")[0] == \"\" && request.path.split(\"/\")[1] == \"dex\" && request.path.split(\"/\")[2] == \"auth\" && request.path.split(\"/\")[4] == \"login\" && "+seg+" != \"\" && "+seg+".matches(\"^([^%]|%[0-9A-Fa-f]{2})+$\") && !(coalesce(url.decode("+seg+"), \".\") in [\".\", \"..\"]) && !coalesce(url.decode("+seg+"), \"/\").contains(\"/\")")
+body_expr="request.method != \"POST\" || !("+login+") || (string(request.body).matches(\"^([^%]|%[0-9A-Fa-f]{2})*$\") && string(request.body).split(\"&\").all(p, p == \"\" || (url.decode(p.split(\"=\", 2)[0]).replace(\"+\", \" \") in "+names+")))"
+notlogin="request.method == \"POST\" && !("+login+")"
+limit="size(request.pathAndQuery) <= 2048"
+r=one("HTTPRoute","ambit-console")["spec"]
+rules=r["rules"]
+assert [x.get("name") for x in rules]==["dex-pages","dex-auth","dex-callback","dex-assets",None], [x.get("name") for x in rules]
+pages,auth,callback,assets,console=rules
+def matches(rule): return sorted((m.get("method",""),m["path"]["type"],m["path"]["value"]) for m in rule["matches"])
+assert matches(pages)==[("GET","Exact","/dex/.well-known/openid-configuration"),("GET","Exact","/dex/approval"),("GET","Exact","/dex/keys"),("HEAD","Exact","/dex/.well-known/openid-configuration"),("HEAD","Exact","/dex/keys"),("POST","Exact","/dex/approval")], matches(pages)
+assert matches(auth)==[("GET","PathPrefix","/dex/auth"),("HEAD","PathPrefix","/dex/auth"),("POST","PathPrefix","/dex/auth")], matches(auth)
+assert matches(callback)==[("GET","PathPrefix","/dex/callback"),("POST","PathPrefix","/dex/callback")], matches(callback)
+assert matches(assets)==[("GET","PathPrefix","/dex/static"),("GET","PathPrefix","/dex/theme"),("HEAD","PathPrefix","/dex/static"),("HEAD","PathPrefix","/dex/theme"),("POST","Exact","/dex/token")], matches(assets)
+for rule in (pages,auth,callback,assets):
+    assert all(m.get("method") in ("GET","HEAD","POST") for m in rule["matches"]), rule
+    assert rule["filters"]==DEX_FILTER and rule["backendRefs"]==DEX_BACK and len(rule["backendRefs"])==1, rule
+assert console["matches"]==[{"path":{"type":"PathPrefix","value":"/"}}] and console["backendRefs"]==[{"name":"ambit-console","port":8080}], console
+# no regex path match is used on this route (all path types are those of the console route before) and no other route of
+# the render reaches Dex (the front door, extra hosts, GitOps and OAuth values included)
+for rule in rules:
+    assert all(m["path"]["type"] in ("Exact","PathPrefix") for m in rule["matches"]), rule
 dexnamed=[]
 for d in docs:
-    if d['kind'] not in ('HTTPRoute','GRPCRoute','TLSRoute','TCPRoute','UDPRoute'): continue
-    for ru in d['spec'].get('rules',[]):
-        if any(b.get('name')=='ambit-dex' for b in ru.get('backendRefs',[])):
-            dexnamed.append((d['metadata']['name'],ru.get('name')))
-assert sorted(dexnamed)==[('ambit-console','dex-assets'),('ambit-console','dex-auth'),('ambit-console','dex-pages')], dexnamed
+    if d["kind"] not in ("HTTPRoute","GRPCRoute","TLSRoute","TCPRoute","UDPRoute"): continue
+    for ru in d["spec"].get("rules",[]):
+        if any(b.get("name")=="ambit-dex" for b in ru.get("backendRefs",[])):
+            dexnamed.append((d["metadata"]["name"],ru.get("name")))
+assert sorted(dexnamed)==[("ambit-console","dex-assets"),("ambit-console","dex-auth"),("ambit-console","dex-callback"),("ambit-console","dex-pages")], dexnamed
 # every rule whose backend is Dex is covered by a policy of length and parameter names
-pols={d['metadata']['name']:d['spec'] for d in docs if d['kind']=='AgentgatewayPolicy'}
-authp=pols['ambit-dex-auth-request']
-assert authp['targetRefs']==[{'group':'gateway.networking.k8s.io','kind':'HTTPRoute','name':'ambit-console','sectionName':'dex-auth'}], authp['targetRefs']
-assert authp['traffic']=={'authorization':{'action':'Require','policy':{'matchExpressions':[limit,names_expr,body_expr]}}}, authp['traffic']
-lenp=pols['ambit-dex-address-limit']
-assert lenp['targetRefs']==[{'group':'gateway.networking.k8s.io','kind':'HTTPRoute','name':'ambit-console','sectionName':x} for x in ('dex-pages','dex-assets')], lenp['targetRefs']
-assert lenp['traffic']=={'authorization':{'action':'Require','policy':{'matchExpressions':[limit]}}}, lenp['traffic']
-refp=pols['ambit-dex-refused']
-assert refp['targetRefs']==[{'group':'gateway.networking.k8s.io','kind':'HTTPRoute','name':'ambit-console','sectionName':'dex-refused'}], refp['targetRefs']
-assert refp['traffic']=={'directResponse':{'status':404}}, refp['traffic']
-dex_rules={x['name'] for x in (pages,auth,assets)}
-covered={t['sectionName'] for p in (authp,lenp) for t in p['targetRefs']}
-assert covered==dex_rules, covered" <<<"$2" || { echo "FAIL chart: Dex route, refusals or policies ($1)"; exit 1; }
+pols={d["metadata"]["name"]:d["spec"] for d in docs if d["kind"]=="AgentgatewayPolicy"}
+assert "ambit-dex-refused" not in pols
+authp=pols["ambit-dex-auth-request"]
+assert authp["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-console","sectionName":"dex-auth"}], authp["targetRefs"]
+assert authp["traffic"]=={"authorization":{"action":"Require","policy":{"matchExpressions":[limit,names_expr,body_expr]}},"directResponse":{"conditional":[{"condition":notlogin,"policy":{"status":404}}]}}, authp["traffic"]
+lenp=pols["ambit-dex-address-limit"]
+assert lenp["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-console","sectionName":x} for x in ("dex-pages","dex-assets")], lenp["targetRefs"]
+assert lenp["traffic"]=={"authorization":{"action":"Require","policy":{"matchExpressions":[limit]}}}, lenp["traffic"]
+cbp=pols["ambit-dex-callback-length"]
+assert cbp["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-console","sectionName":"dex-callback"}], cbp["targetRefs"]
+assert cbp["traffic"]=={"authorization":{"action":"Require","policy":{"matchExpressions":["size(request.pathAndQuery) <= 8192"]}}}, cbp["traffic"]
+dex_rules={x["name"] for x in (pages,auth,callback,assets)}
+covered={t["sectionName"] for p in (authp,lenp,cbp) for t in p["targetRefs"]}
+assert covered==dex_rules, covered
+dex_targets={t["sectionName"] for p in pols.values() for t in p.get("targetRefs",[]) if t.get("sectionName") in ("dex-pages","dex-auth","dex-callback","dex-assets")}
+assert dex_targets==dex_rules, dex_targets' <<<"$2" || { echo "FAIL chart: Dex route, refusals or policies ($1)"; exit 1; }
 }
 check 'r=one("HTTPRoute","ambit-console")["spec"]
-assert len(r["rules"])==5, r["rules"]' "Dex on the console host: the route has the three Dex rules, the refusal rule and the console rule"
+assert len(r["rules"])==5, r["rules"]' "Dex on the console host: the route has the four Dex rules and the console rule"
 dex_check out "$out"
 check 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
 assert c["oauth2"]["grantTypes"]==["authorization_code","refresh_token"], c["oauth2"]' "Dex: no password, token exchange or device code grant without gateway tokens"

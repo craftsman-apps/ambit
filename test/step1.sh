@@ -111,20 +111,27 @@ c=$(curl -s -o /dev/null -D "$W/dexposh" -w '%{http_code}' --get \
 loc=$(tr -d '\r' < "$W/dexposh" | awk -F': ' 'tolower($1)=="location"{print $2}')
 [[ "$c" == 302 && "$loc" == /dex/auth/local\?* ]] || fail "9b percent-encoded and repeated allowed parameter names did not reach Dex: HTTP $c, Location ${loc:-none}"
 # An allowed form body name that is percent-encoded and comes twice also passes the Gateway (Dex refuses the unknown state, 400).
-c=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/dex/auth/local/login?state=no-such-state&back=/" \
+# The connector segment of the password path is percent-encoded too: %6cocal is local.
+c=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/dex/auth/%6cocal/login?state=no-such-state&back=/" \
   --data '%6cogin=admin%40ambit.local&login=other&password=wrong')
-[[ "$c" == 400 ]] || fail "9b a percent-encoded and repeated allowed form body name did not reach Dex: HTTP $c"
+[[ "$c" == 400 ]] || fail "9b a percent-encoded path segment, body name and repeated allowed form body name did not reach Dex: HTTP $c"
 before=$(dex_requests)
 refused_dex() { # refused_dex DESCRIPTION EXPECTED_STATUS CURL_ARGS...
   local d=$1 want=$2 got; shift 2
   got=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$@")
   [[ "$got" == "$want" ]] || fail "9b $d: Gateway answered HTTP $got, want $want"
 }
-# another method (404 from the Gateway's refusal rule)
+# another method (404 from the console, which answers for the Dex paths that no Dex rule matches)
 refused_dex "POST /dex/auth" 404 -X POST "$BASE/dex/auth?state=x"
 refused_dex "PUT /dex/auth/local" 404 -X PUT "$BASE/dex/auth/local"
 refused_dex "DELETE /dex/static/main.css" 404 -X DELETE "$BASE/dex/static/main.css"
 refused_dex "GET /dex/token" 404 "$BASE/dex/token"
+# a POST under /dex/auth that is not the password form path: an empty segment, .., percent-encoded .. or a slash in the
+# segment (404 from the policy's directResponse; Dex is not reached)
+refused_dex "POST /dex/auth//login" 404 -X POST "$BASE/dex/auth//login?state=x&back=/"
+refused_dex "POST /dex/auth/../login" 404 -X POST "$BASE/dex/auth/../login?state=x&back=/"
+refused_dex "POST /dex/auth/%2e%2e/login" 404 -X POST "$BASE/dex/auth/%2e%2e/login?state=x&back=/"
+refused_dex "POST /dex/auth/a%2Fb/login" 404 -X POST "$BASE/dex/auth/a%2Fb/login?state=x&back=/"
 # unknown parameter name (403 from the policy), the same name percent-encoded, twice, both, and undecodable names
 refused_dex "an unknown parameter name" 403 "$BASE/dex/auth?state=x&unknown_param=1"
 refused_dex "the unknown name percent-encoded" 403 "$BASE/dex/auth?state=x&%75nknown_param=1"
@@ -141,7 +148,14 @@ long=$(python3 -c 'print("q" * 2100)')
 refused_dex "an address over 2048 bytes" 403 "$BASE/dex/auth?state=x&$long"
 after=$(dex_requests)
 [[ "$before" == "$after" ]] || fail "9b a refused request reached Dex: http_requests_total was $before, then $after"
-pass "9b the Gateway passes to Dex only the methods and parameters that the sign-in uses: allowed names percent-encoded and twice pass; another method (404), an unknown, percent-encoded, repeated or undecodable name, an unknown form field and an address over 2048 bytes (403) are refused and Dex's request counter stays at $before"
+# A callback address of about 4,000 bytes (an identity provider's code and state) is passed to Dex; Dex refuses the
+# unknown state, 400.
+cbstate=$(python3 -c 'print("s" * 4000)')
+c=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/dex/callback?state=$cbstate")
+[[ "$c" == 400 ]] || fail "9b a callback address of about 4,000 bytes did not reach Dex: HTTP $c"
+after_cb=$(dex_requests)
+(( after_cb > after )) || fail "9b a callback address of about 4,000 bytes reached Dex (HTTP $c) but Dex's request counter did not rise: $after, then $after_cb"
+pass "9b the Gateway passes to Dex only the methods and parameters that the sign-in uses: allowed names percent-encoded and twice pass, a 4,000-byte callback address reaches Dex (400); another method (404), a POST under /dex/auth that is not the password form path (404), an unknown, percent-encoded, repeated or undecodable name, an unknown form field and an address over 2048 bytes (403) are refused and Dex's request counter stays at $before before the callback"
 
 # 10 · who may reach Dex's web port (NetworkPolicy ambit-dex): the private Gateway, the agentgateway controller, the console and Dex itself.
 # The control is a pod with the Gateway's label: it must get an answer, so the blocked case is the policy and not DNS or the image.

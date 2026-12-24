@@ -117,12 +117,18 @@ sign_in keycloak user09 user09-test-pass || fail "sign in as user09"
 mkkey stress llm
 
 kubectl -n "$NS" delete pod "$POD" --ignore-not-found >/dev/null
-kubectl -n "$NS" run "$POD" --image="$CURL_IMAGE" --restart=Never --command -- sleep 86400 >/dev/null
+# The chart's LimitRange gives a pod without resources a memory limit of 512Mi. The sender passes it at 1600 requests per
+# second, is killed (exit 137), and the suite has no result (#1301). The sender is not a part under test: it gets its own limit.
+kubectl -n "$NS" run "$POD" --image="$CURL_IMAGE" --restart=Never --override-type=strategic \
+  --overrides="{\"spec\":{\"containers\":[{\"name\":\"$POD\",\"resources\":{\"requests\":{\"memory\":\"64Mi\"},\"limits\":{\"memory\":\"4Gi\"}}}]}}" \
+  --command -- sleep 86400 >/dev/null
 kubectl -n "$NS" wait pod "$POD" --for=condition=Ready --timeout=300s >/dev/null
 arch=$(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}')
 CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$W/load" ./test/load || fail "build the load tool"
 kubectl -n "$NS" cp "$W/load" "$POD:/tmp/load" >/dev/null
 in_pod() { kubectl -n "$NS" exec -i "$POD" -- "$@"; }
+# How often the kernel killed a process of the sender pod for memory: the load tool runs in it with `kubectl exec`.
+sender_memory() { in_pod sh -c 'grep -w oom_kill /sys/fs/cgroup/memory.events' 2>/dev/null || echo "not readable"; }
 # put NAME: a file in the sender pod. kubectl exec -i can deliver an empty file rarely (#274), so the size is checked
 # and the copy repeated until it matches.
 put() {
@@ -239,12 +245,12 @@ for path in $PATHS; do
       if [[ "$path" == llm-key ]]; then
         line=$(in_pod /tmp/load -url "$LLM_GW" -rate "$rate" -duration "$LOAD_DURATION" -warmup "$WARMUP" -token-file /tmp/key \
           -body-file /tmp/llm.json -timeout "$REQUEST_TIMEOUT" -max-in-flight "$MAX_IN_FLIGHT" -short-close -stats-file "$stats_in_pod" 2>"$W/load.err") ||
-          fail "load tool failed on $path at $rate: $(head -c 300 "$W/load.err")"
+          fail "load tool failed on $path at $rate: $(head -c 300 "$W/load.err") (sender memory events: $(sender_memory))"
       else
         # shellcheck disable=SC2086
         line=$(in_pod /tmp/load -url "$MCP_GW" -rate "$rate" -duration "$LOAD_DURATION" -warmup "$WARMUP" -token-file /tmp/jwt \
           -body-file /tmp/mcp.json -header "$ACCEPT" -header "Mcp-Session-Id: $SID" -mcp -timeout "$REQUEST_TIMEOUT" -max-in-flight "$MAX_IN_FLIGHT" -short-close -stats-file "$stats_in_pod" 2>"$W/load.err") ||
-          fail "load tool failed on $path at $rate: $(head -c 300 "$W/load.err")"
+          fail "load tool failed on $path at $rate: $(head -c 300 "$W/load.err") (sender memory events: $(sender_memory))"
       fi
       touch "$stopf"; wait "$SPID" 2>/dev/null || true; SPID=""
       step_ended=$(ap9_now)

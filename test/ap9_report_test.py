@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -1610,6 +1611,30 @@ def test_parsers_and_crds(tmp):
           and d6["extra"] == ["c.example.dev"], f"crds changed: {d6}")
 
 
+def test_stress_sender(tmp):
+    """test/stress.sh makes its sender pod with its own memory limit: the chart's LimitRange would give it 512Mi, which the
+    load tool passes at 1600 requests per second (#1301). A failed load says how often the sender ran out of memory."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stress.sh"), encoding="utf-8") as f:
+        text = f.read()
+    command = re.search(r'^kubectl -n "\$NS" run "\$POD" (?:.*\\\n)*.*$', text, re.M)
+    function = re.search(r"^sender_memory\(\) \{.*\}$", text, re.M)
+    check(command is not None and function is not None, "stress.sh runs the sender pod and has sender_memory")
+    if not (command and function):
+        return
+    script = 'NS=ambit-system POD=ap9-stress-load CURL_IMAGE=curl\nkubectl() { printf "%s\\n" "$@"; }\n' + command.group(0).replace(" >/dev/null", "")
+    args = subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout.splitlines()
+    overrides = next((x.split("=", 1)[1] for x in args if x.startswith("--overrides=")), "{}")
+    container = (json.loads(overrides).get("spec") or {}).get("containers", [{}])[0]
+    check("--override-type=strategic" in args and container.get("name") == "ap9-stress-load"
+          and container.get("resources") == {"requests": {"memory": "64Mi"}, "limits": {"memory": "4Gi"}},
+          f"the sender has its own memory request and limit: {args}")
+    check(args[-3:] == ["--", "sleep", "86400"], f"the sender still sleeps: {args[-3:]}")
+    for stub, want in (('echo "oom_kill 2"', "oom_kill 2"), ("return 1", "not readable")):
+        got = subprocess.run(["bash", "-c", f"in_pod() {{ {stub}; }}\n{function.group(0)}\nsender_memory"], capture_output=True, text=True).stdout.strip()
+        check(got == want, f"sender_memory with {stub}: {got!r}")
+    check(text.count("(sender memory events: $(sender_memory))") == 2, "both load steps report the sender's out-of-memory count when they fail")
+
+
 def test_shell_helpers(tmp):
     # A pod that never becomes Ready returns a timeout from ap9_wait_new_pod (used by restarts.sh to record a stop
     # error and write JSON with pass false instead of exiting before the JSON).
@@ -2124,6 +2149,7 @@ def test_upgrade_templates(tmp):
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_upgrade_templates(tmp)
+        test_stress_sender(tmp)
         test_stop_rule(tmp)
         test_stress_writer(tmp)
         test_pods_aggregate(tmp)

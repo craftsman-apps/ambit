@@ -1,0 +1,1 @@
+- Build: updated web packages: @tanstack/react-query 5.108.9, @tanstack/react-table 9.3.3, @playwright/test 1.66.1 and Vite 8.4.5.

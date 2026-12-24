@@ -97,6 +97,7 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.10.0", "To the release where a refused tool has a clear text (0.10.0)"},
 	{"0.10.0", "To the release with a page for each person (0.10.0)"},
 	{"0.10.0", "To the release where normal users see a catalogue without private fields (0.10.0)"},
+	{"0.10.0", "To the release where an erasure also removes kept groups and searched addresses (0.10.0)"},
 	{"0.10.0", "To the release where usage and crash reports to makers are off (0.10.0)"},
 	{"0.10.0", "To the release that asks servers in MCP 2025-11-25 (0.10.0)"},
 	{"0.10.0", "To the release where the guard uses the newest tool list (0.10.0)"},

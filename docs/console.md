@@ -110,7 +110,7 @@ Every action needs a sign-in of the last 5 minutes. When the console answers tha
 
 ## What each person sees
 
-The server decides what each person gets, not the page, so the same holds for a script that calls the console API with a console session. A person who is not an admin gets a catalogue without private fields, their own things, and the rules that apply to them; an approver also reads every server request. The argument limits of a rule are shown to the people the rule includes, so they are no place for private names.
+The server decides what each person gets, not the page, so the same holds for a script that calls the console API with a console session. A person who is not an admin gets a catalogue without private fields, their own things, and the rules that apply to them; an approver also reads every server request. The argument limits of a rule are shown to the people the rule includes, so they are no place for private names. A server request that names no person (made before 0.10.0, or with `kubectl`) is matched by email address. It is hidden from a new holder of the address only when Ambit recorded that the address moved.
 
 | What | A person who is not an admin | What only an admin also gets |
 |---|---|---|
@@ -123,6 +123,9 @@ The server decides what each person gets, not the page, so the same holds for a 
 | **Errors of a test call or a connection** | A fixed text in plain words | The text of the server or provider |
 
 Keys, agents, usage and connections are each person's own, as before; who created an agent or issued its key is shown only when it was the reader. Where something is not open to the reader, a page says **Not open to you** (in audit-only mode, **No rule for you**).
+
+A person who connects an app can see the address of its MCP server in the sign-in redirect to the provider, because OAuth sends
+it there (the parameter `resource`).
 
 The same pages for a person who is not an admin, then for an admin:
 

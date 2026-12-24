@@ -51,7 +51,7 @@ The form shows each mistake next to its field, with the reason, as soon as you l
 - the image is not pinned by a digest, or the URL is not valid;
 - the connection you chose does not exist.
 
-A name that is already used is not a mistake: the console adds a short code to the server name.
+A name that is already used is not a mistake: the console adds a short code to the server name. A name also counts as used while another person's request for it waits for an approver.
 
 A request cannot be changed after it is sent. If something is wrong, **withdraw** the request and ask again with the corrected values (see [Withdraw a request](#withdraw-a-request)).
 

@@ -40,7 +40,7 @@ The alerts of agents (`AmbitAgentStopNotConfirmed`, `AmbitStopPolicyDegraded`) a
 | AmbitConsoleNotifyFailing | warning | a notification try failed or a message was lost (queue full) in the last hour, and no message was sent in that hour (only with `notifications.enabled`). The channel gets no messages | read the last failure on Settings → Dependencies. An answer of 403, 404 or 410 usually means the webhook was removed. Check the address in the Secret and that the receiver is reachable: [Notifications](notifications.md) |
 | AmbitAuthAuditSendFailed | warning | `ambit-auth` could not send records of refused sign-ins, consents, token requests or rate limits to the collector in the last 30 minutes (only with `evidence.enabled`). The refusals happened; the Audit page and `otel_logs` miss these records | the pod log of `ambit-auth` has a line for each refusal that was recorded, and a summary line for repeats that were not: `kubectl -n <ns> logs deploy/ambit-auth`. Check the collector |
 | AmbitControllerRecordsDropped | warning | the controller dropped access snapshot records in the last 30 minutes (only with `evidence.enabled`). The rules were applied; an access review export for this time has a gap until the next change or the daily record at 00:05 UTC | `send_failed`: the collector was not reachable, read `kubectl -n <ns> logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200`. `queue_full`: more records than the controller can send. `too_large`: the AccessRules together are larger than 1 MiB, read `kubectl -n <ns> logs deploy/ambit-controller` |
-| AmbitControllerFailing | warning | Every pass of the Ambit controller ends with an error: changes of access rules, budgets and models may not be applied. A pass also ends with an error when only the status of one object could not be saved. A single error, a conflict that a later pass gets past, or a restart does not fire | No pass has succeeded for 15 minutes. Read the error: `kubectl -n <ns> logs deploy/ambit-controller --tail=100 \| grep -i error` |
+| AmbitControllerFailing | warning | Every pass of the Ambit controller ends with an error: changes of access rules, budgets and models may not be applied. A pass also ends with an error when only the status of one object could not be saved. A single error, a conflict that a later pass gets past, or a restart does not fire | No pass has succeeded for 15 minutes. Read the error: `kubectl -n <ns> logs deploy/ambit-controller --tail=100 \| grep -i error`. If the error says `parsing time`, see [Correct a wrong date](#correct-a-wrong-date). |
 | AmbitAgentStopNotConfirmed | critical | an agent stop was requested more than 60 seconds ago and the named Gateway has not accepted the stop policy. The agent's keys are deleted, but the Gateway may still serve a token or a key it already knows | `kubectl -n <ns> get agentgatewaypolicy \| grep ambit-agent-stops`; `kubectl -n <ns> logs deploy/ambit-controller`; check the agentgateway controller. The agent stays in state `stopping` until the Gateway confirms |
 | AmbitStopPolicyDegraded | critical | the stop list could not be turned into gateway policies (more than 1,000 entries, or an unreadable list). The last stop policies stay in force; new stops are not applied | `kubectl -n <ns> get configmap ambit-agent-stops-ack -o yaml` (field `degraded`) |
 | AmbitHydraNotReady | critical | no Hydra pod was ready for 2 minutes (only with `oauth.enabled`). Nobody can connect a platform or refresh a connection; calls with an access token that was already issued work for up to 15 minutes | the database first (Hydra is not ready when it cannot reach it): `kubectl -n <ns> logs ambit-hydra-0 -c hydra`, `-c check-database`; then [Outage](oauth.md#outage) |
@@ -49,6 +49,35 @@ The alerts of agents (`AmbitAgentStopNotConfirmed`, `AmbitStopPolicyDegraded`) a
 | AmbitHydraJanitorStale | warning | the clean-up has not succeeded for `alerts.oauth.janitorMaxAgeHours` (6) hours, or never did although its CronJob is older than that (only with `oauth.enabled`; raise the value if you change `oauth.janitor.schedule`) | `kubectl -n <ns> get cronjob ambit-hydra-janitor` |
 | AmbitOAuthDatabaseBackupOld | warning | **your** expression says that the newest backup of Hydra's database is older than `alerts.oauth.backupMaxAgeHours` (26) (only when `alerts.oauth.backupAgeSecondsExpr` is set) | your backup system; [Backup](oauth.md#backup) |
 | AmbitOAuthDatabaseConnectionsHigh | warning | **your** expression says that more than `alerts.oauth.connectionsMaxRatio` (0.8) of the database's connections are in use (only when `alerts.oauth.connectionsUsedRatioExpr` is set) | [Pool sizing](oauth.md#pool-sizing) |
+
+## Correct a wrong date
+
+The controller cannot work when the status of an object holds a date that it cannot read. Its log says `parsing time` with the wrong
+date, but not the name of the object. Find the date in the output of this command:
+
+```sh
+kubectl -n <ns> get servers,budgets,capturewindows -o yaml
+```
+
+A correct date looks like `2026-12-25T01:00:00Z`. Only `status.toolsReadAt` of a `Server` has six more digits:
+`2026-12-25T01:00:00.000000Z`. Correct a `Server` with this command, and a Budget with `edit budget <name>`:
+
+```sh
+kubectl -n <ns> edit server <name> --subresource=status
+```
+
+Only the console account may write a capture window, so a cluster admin writes the corrected status as that account (kubectl 1.35 or
+newer):
+
+```sh
+kubectl -n <ns> get capturewindow <name> -o yaml > window.yaml
+# correct the date in window.yaml, then:
+kubectl -n <ns> replace --subresource=status -f window.yaml \
+  --as=system:serviceaccount:<ns>:ambit-console \
+  --as-user-extra=authentication.kubernetes.io/pod-name=repair
+```
+
+Then restart the controller: `kubectl -n <ns> rollout restart deploy/ambit-controller`.
 
 ## The database alerts (OAuth, experimental)
 

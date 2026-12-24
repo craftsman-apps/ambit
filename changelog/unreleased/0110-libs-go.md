@@ -1,0 +1,1 @@
+- Build: updated Go modules: ClickHouse client v2.53.0, OpenTelemetry OTLP protos v1.12.0 and google/jsonschema-go v0.4.4.

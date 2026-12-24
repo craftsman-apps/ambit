@@ -76,6 +76,9 @@ helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.10.0 -n
 
 Keep the console host on a private network or behind your VPN; the sign-in and admin pages are there. An identity provider that sends SCIM requests must still reach `/scim/v2/` on it.
 
+One more known weakness in the bundled Dex is not closed by 0.10.0. It waits for a Dex release and is listed as `affected` in
+`security/ambit.openvex.json`.
+
 The chart `values.yaml` lists every setting with a comment. The sections below cover the ones most installs change.
 
 ## Sign-in for your company

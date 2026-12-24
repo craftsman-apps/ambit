@@ -1,0 +1,323 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+)
+
+// ToolHive's proxy in front of a stdio server answers `initialize` from its own store. When the server's pod or
+// container is replaced under it, the new process never gets one, and many servers then refuse every request until the
+// proxy starts again (issue 1265). The controller notices it by comparing the two pods with the ones of the last good
+// tool read: the server's is another one, the proxy's is the same, and the read fails twice. It then asks ToolHive's
+// operator for a rolling restart of the proxy. The read is the proof, so a ToolHive that repairs itself is left alone.
+// Remove this when the pinned ToolHive release clears its store after it attaches again.
+const (
+	// repairAnnotation on the generated MCPServer is what is known of the proxy, so it survives a restart of the controller.
+	repairAnnotation = "ambitproject.dev/proxy-repair"
+	// toolhiveRestartedAt asks ToolHive's operator for a rolling restart of the MCPServer's proxy.
+	toolhiveRestartedAt = "mcpserver.toolhive.stacklok.dev/restarted-at"
+
+	repairRetry    = 10 * time.Second // between the two reads that must fail
+	repairCooldown = 10 * time.Minute // between two restarts
+	repairLimit    = 3                // restarts without a good read
+	repairSettle   = 2 * time.Minute  // what the last restart gets before Ready says that Ambit stopped
+)
+
+// proxyRepair is the value of repairAnnotation. An identity is a pod's UID and container IDs.
+type proxyRepair struct {
+	Server string `json:"server,omitempty"` // the server pod at the last good read, or the one restarted for
+	Proxy  string `json:"proxy,omitempty"`  // the proxy pod at that time
+	// Awaiting: a restart was asked for, and the next other proxy pod takes the place of Proxy.
+	Awaiting    bool   `json:"awaiting,omitempty"`
+	RestartedAt string `json:"restartedAt,omitempty"`
+	Restarts    int    `json:"restarts,omitempty"` // since the last good read
+}
+
+func readRepair(o *unstructured.Unstructured) proxyRepair {
+	var p proxyRepair
+	_ = json.Unmarshal([]byte(o.GetAnnotations()[repairAnnotation]), &p) // none, or edited by hand: nothing is known
+	return p
+}
+
+func (p proxyRepair) restartTime() time.Time {
+	t, _ := time.Parse(time.RFC3339, p.RestartedAt)
+	return t
+}
+
+// repairFailures counts the failed reads of one pair of pods. In memory: after a restart of the controller the two
+// failed reads are made again.
+type repairFailures struct {
+	pods string
+	n    int
+	at   time.Time
+}
+
+// repairStep is what one pass knows about the proxy of one Server, from before its tools are read.
+type repairStep struct {
+	object        *unstructured.Unstructured // nil: not a server whose proxy Ambit repairs
+	state         proxyRepair
+	server, proxy string // "": not one Ready pod now
+	read, failed  time.Time
+}
+
+// fault: the server was replaced under the proxy that was there at the last good read.
+func (st repairStep) fault() bool {
+	return st.state.Server != "" && !st.state.Awaiting && st.server != st.state.Server && st.proxy == st.state.Proxy
+}
+
+// repairBefore looks at the pods of s, and drops what is known of the last read when the tools must be read now.
+func (r *Reconciler) repairBefore(ctx context.Context, s v1.Server) repairStep {
+	st := repairStep{}
+	o := r.mcpServers[s.UID]
+	if o == nil || !r.repairs(s, o) {
+		return st
+	}
+	st.object, st.state = o, readRepair(o)
+	st.server, st.proxy = r.serverPods(ctx, s.Name)
+	now := r.now()
+	force := false
+	switch f := r.repairFails[s.UID]; {
+	case st.server == "" || st.proxy == "" || (st.server == st.state.Server && st.proxy == st.state.Proxy):
+	case st.state.Awaiting && st.proxy == st.state.Proxy: // ToolHive has not replaced the proxy yet
+	case f.pods != st.server+" "+st.proxy: // the first look at these two
+		force = true
+	case !st.fault():
+	case f.n == 1:
+		force = !now.Before(f.at.Add(repairRetry))
+	default: // waiting out the time between two restarts
+		force = st.state.Restarts < repairLimit && !now.Before(st.state.restartTime().Add(repairCooldown))
+	}
+	if force {
+		delete(r.toolsRead, s.UID)
+		delete(r.toolsFailed, s.UID)
+	}
+	st.read, st.failed = r.toolsRead[s.UID], r.toolsFailed[s.UID]
+	return st
+}
+
+// repairs: s is an image server with ToolHive's stdio proxy, and neither it nor its MCPServer is being changed or deleted.
+func (r *Reconciler) repairs(s v1.Server, o *unstructured.Unstructured) bool {
+	if s.Spec.URL != "" || s.Spec.Connection != "" || (s.Spec.Transport != "" && s.Spec.Transport != "stdio") {
+		return false
+	}
+	if s.DeletionTimestamp != nil || o.GetDeletionTimestamp() != nil {
+		return false
+	}
+	if seen, ok, _ := unstructured.NestedInt64(o.Object, "status", "observedGeneration"); ok && seen != o.GetGeneration() {
+		return false
+	}
+	if until, ok := r.restarts.until[s.UID]; ok && r.now().Before(until) { // restart.go is replacing the pod
+		return false
+	}
+	return !r.restarts.refuses[s.UID] // a refused version is not this fault
+}
+
+// repairAfter records a good read, or counts a failed one and restarts the proxy when that is due. It returns what is
+// stored now, and asks for the next pass through due.
+func (r *Reconciler) repairAfter(ctx context.Context, s v1.Server, st repairStep, due func(time.Time)) (proxyRepair, error) {
+	if st.object == nil || !r.repairs(s, st.object) {
+		return proxyRepair{}, nil
+	}
+	read, failed := r.toolsRead[s.UID], r.toolsFailed[s.UID]
+	settled := st.server != "" && st.proxy != ""
+	next := st.state
+	switch {
+	case !read.IsZero() && !read.Equal(st.read): // a good read
+		delete(r.repairFails, s.UID)
+		next.Restarts = 0
+		if settled {
+			next.Server, next.Proxy, next.Awaiting = st.server, st.proxy, false
+		}
+	case !failed.IsZero() && !failed.Equal(st.failed) && settled:
+		pods := st.server + " " + st.proxy
+		f := r.repairFails[s.UID]
+		if f.pods != pods {
+			f = repairFailures{pods: pods}
+		}
+		f.n, f.at = f.n+1, r.now()
+		if r.repairFails == nil {
+			r.repairFails = map[types.UID]repairFailures{}
+		}
+		r.repairFails[s.UID] = f
+		switch {
+		case st.state.Awaiting && st.proxy != st.state.Proxy: // the restarted proxy
+			next.Server, next.Proxy, next.Awaiting = st.server, st.proxy, false
+		case !st.fault() || next.Restarts >= repairLimit:
+		case f.n == 1:
+			due(f.at.Add(repairRetry))
+		case r.now().Before(st.state.restartTime().Add(repairCooldown)):
+			due(st.state.restartTime().Add(repairCooldown))
+		default:
+			at := r.now().UTC().Format(time.RFC3339)
+			next = proxyRepair{Server: st.server, Proxy: st.proxy, Awaiting: true, RestartedAt: at, Restarts: st.state.Restarts + 1}
+			if err := r.writeRepair(ctx, s.Name, st.state, next, at); err != nil {
+				return st.state, err
+			}
+			log.FromContext(ctx).Info("restarting the server's proxy", "server", s.Name, "restarts", next.Restarts)
+			r.event(&s, corev1.EventTypeNormal, "ProxyRestarted", proxyRestartedMessage(at))
+			return next, nil
+		}
+	}
+	if next == st.state {
+		return next, nil
+	}
+	if err := r.writeRepair(ctx, s.Name, st.state, next, ""); err != nil {
+		return st.state, err
+	}
+	return next, nil
+}
+
+// writeRepair stores next on the MCPServer and, with a time, asks ToolHive to restart the proxy. The write is refused
+// when the object changed since it was read here: a stale pass never restarts a second time.
+func (r *Reconciler) writeRepair(ctx context.Context, name string, was, next proxyRepair, restartAt string) error {
+	o := &unstructured.Unstructured{}
+	o.SetGroupVersionKind(MCPServerGVK)
+	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, o); err != nil {
+		return err
+	}
+	if o.GetDeletionTimestamp() != nil || readRepair(o) != was {
+		return fmt.Errorf("MCPServer %s changed while its proxy was looked at", name)
+	}
+	patch := client.MergeFromWithOptions(o.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	b, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	a := o.GetAnnotations()
+	if a == nil {
+		a = map[string]string{}
+	}
+	a[repairAnnotation] = string(b)
+	if restartAt != "" {
+		a[toolhiveRestartedAt] = restartAt
+	}
+	o.SetAnnotations(a)
+	return r.Patch(ctx, o, patch, fieldOwner)
+}
+
+func (r *Reconciler) event(s *v1.Server, kind, reason, msg string) {
+	if r.Events != nil {
+		r.Events.Event(s, kind, reason, msg)
+	}
+}
+
+func proxyRestartedMessage(at string) string {
+	return "Ambit restarted this server's proxy at " + at + ", because the server's process was replaced and did not answer through the old proxy"
+}
+
+// repairCondition is what Ready says instead of c about a server whose proxy Ambit no longer restarts.
+func (r *Reconciler) repairCondition(s v1.Server, p proxyRepair, c metav1.Condition, due func(time.Time)) metav1.Condition {
+	if p.Restarts < repairLimit || c.Status != metav1.ConditionTrue {
+		return c
+	}
+	if _, failed := r.toolsFailed[s.UID]; !failed {
+		return c
+	}
+	if settled := p.restartTime().Add(repairSettle); r.now().Before(settled) {
+		due(settled)
+		return c
+	}
+	return cond(metav1.ConditionFalse, "ProxyRestartsStopped", fmt.Sprintf("Ambit restarted this server's proxy %d times and could still not read its tools, so it stopped. "+
+		"Check the server's pod, then restart the proxy: kubectl -n %s rollout restart deployment/%s", p.Restarts, r.Namespace, s.Name))
+}
+
+// PodCache is what the manager keeps of pods: only ToolHive's (servers and proxies), and of those only what serverPods
+// reads. The spec is dropped before a pod is stored, so no environment value is held.
+func PodCache() cache.ByObject {
+	return cache.ByObject{
+		Label: labels.SelectorFromSet(labels.Set{"toolhive": "true"}),
+		Transform: func(i any) (any, error) {
+			if p, ok := i.(*corev1.Pod); ok {
+				return reducePod(p), nil
+			}
+			return i, nil
+		},
+	}
+}
+
+func reducePod(p *corev1.Pod) *corev1.Pod {
+	out := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace, UID: p.UID, ResourceVersion: p.ResourceVersion,
+		Labels: p.Labels, CreationTimestamp: p.CreationTimestamp, DeletionTimestamp: p.DeletionTimestamp}}
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			out.Status.Conditions = []corev1.PodCondition{{Type: c.Type, Status: c.Status}}
+		}
+	}
+	for _, c := range p.Status.ContainerStatuses {
+		kept := corev1.ContainerStatus{Name: c.Name, ContainerID: c.ContainerID, Ready: c.Ready, RestartCount: c.RestartCount}
+		if run := c.State.Running; run != nil {
+			kept.State.Running = &corev1.ContainerStateRunning{StartedAt: run.StartedAt}
+		}
+		out.Status.ContainerStatuses = append(out.Status.ContainerStatuses, kept)
+	}
+	return out
+}
+
+// podIdentity is p's UID and container IDs, or "" while p is being deleted or is not Ready.
+func podIdentity(p *corev1.Pod) string {
+	if p.DeletionTimestamp != nil {
+		return ""
+	}
+	ready := false
+	for _, c := range p.Status.Conditions {
+		ready = ready || c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	}
+	var ids []string
+	for _, c := range p.Status.ContainerStatuses {
+		ids = append(ids, c.ContainerID)
+	}
+	if !ready || len(ids) == 0 {
+		return ""
+	}
+	return string(p.UID) + "/" + strings.Join(ids, ",")
+}
+
+// serverPods are the identities of the server's pod and of its one proxy pod; "" for one that is not there, not Ready,
+// or (the proxy) not alone, as during a rollout.
+func (r *Reconciler) serverPods(ctx context.Context, name string) (server, proxy string) {
+	var pod corev1.Pod
+	switch err := r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name + "-0"}, &pod); {
+	case client.IgnoreNotFound(err) != nil:
+		log.FromContext(ctx).Error(err, "read the server's pod", "server", name)
+	case err == nil && pod.Labels["app"] == name && pod.Labels["toolhive"] == "true":
+		server = podIdentity(&pod)
+	}
+	var proxies corev1.PodList
+	if err := r.List(ctx, &proxies, client.InNamespace(r.Namespace), client.MatchingLabels{
+		"app.kubernetes.io/name": "mcpserver", "app.kubernetes.io/instance": name, "toolhive": "true"}); err != nil {
+		log.FromContext(ctx).Error(err, "list the server's proxy pods", "server", name)
+		return server, ""
+	}
+	var live []*corev1.Pod
+	for i := range proxies.Items {
+		if proxies.Items[i].DeletionTimestamp == nil {
+			live = append(live, &proxies.Items[i])
+		}
+	}
+	if len(live) == 1 {
+		proxy = podIdentity(live[0])
+	}
+	return server, proxy
+}
+
+// podChanged passes the pod events that can change what serverPods says.
+var podChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	old, ok := e.ObjectOld.(*corev1.Pod)
+	now, ok2 := e.ObjectNew.(*corev1.Pod)
+	return ok && ok2 && podIdentity(old) != podIdentity(now)
+}}

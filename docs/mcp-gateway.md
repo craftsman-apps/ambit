@@ -95,13 +95,27 @@ After the pod of a server restarts:
 - A client may need a new session; some servers (for example the memory server) go on without one.
 - While a server is not up, a tool list can leave out its tools without an error. List again, or open a new session.
 
-**A `stdio` server after its pod or container restarts.** When the pod of a `stdio` server is replaced, or only its container ends and starts again (a crash, or too little memory), some servers (for example the time and the Terraform server) do not answer requests until the server's proxy is restarted too: the new server process has received no `initialize`. The `Server` stays `Ready=True` and its tools stay listed, but calls fail with JSON-RPC error `-32602` "Received request before initialization was complete", also in a new session. At its next read of the server's tools (`protection.toolsRefresh`, 10 minutes by default) Ambit reports `ToolsRead=False`, reason `ReadFailed`, on the `Server` and on its page in the console. Restart the proxy of the server; the server's pod is not replaced, and on a healthy server the command does no harm:
+**A `stdio` server after its pod or container restarts.** When the pod of a `stdio` server is replaced, or only its container ends and starts again (a crash, or too little memory), ToolHive's proxy in front of it keeps the answer to `initialize` that it got from the old process. The new process never gets an `initialize`, and some servers (for example the time and the Terraform server) then refuse every request, also in a new session. Ambit repairs this by itself:
+
+1. The controller sees that the server's pod, or its container, is not the one of the last good read of the tools, while the proxy is the same. It reads the tools at once, not at the next refresh.
+2. When the read works, nothing else happens.
+3. When the read fails twice, 10 seconds apart, the controller asks ToolHive for a restart of the server's proxy (the annotation `mcpserver.toolhive.stacklok.dev/restarted-at` on the `MCPServer`). The server's pod is not replaced.
+
+Calls to that one server are cut for some seconds while the proxy restarts, and a client must open a new session. Other servers are not affected. You see the restart and its time in the condition `ProxyRestarted` of the `Server` and in the event `ProxyRestarted` (`kubectl -n <namespace> describe server <server name>`).
+
+Ambit restarts a proxy at most once for each new pod or container, waits 10 minutes between two restarts, and stops after 3 restarts without a good read of the tools. Then the `Server` shows `Ready=False`, reason `ProxyRestartsStopped`, until a read works.
+
+You still need the command below in these cases:
+
+- The `Server` shows `ProxyRestartsStopped`. Look at the server's pod first (why it ends again and again).
+- The server already answered this way before you upgraded to this release, or before Ambit had read its tools once: Ambit has nothing to compare with.
+- The server's pod was replaced again less than 10 minutes after a restart, and you do not want to wait.
 
 ```sh
 kubectl -n <namespace> rollout restart deployment/<server name>
 ```
 
-`ToolsRead` goes away at the next read of the server's tools, and a new session can call the tools again.
+On a healthy server the command does no harm. A failed read of the tools shows as `ToolsRead=False`, reason `ReadFailed`, on the `Server` and on its page in the console; it goes away at the next good read. Remote servers (`url`) and servers with `transport: streamable-http` or `sse` do not have this fault, and Ambit restarts nothing for them.
 
 ## Where Ambit does not fit
 

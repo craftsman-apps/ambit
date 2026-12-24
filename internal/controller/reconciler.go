@@ -951,7 +951,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			if err != nil { // the next pass tries again; the status below is still written
 				statusErrs = append(statusErrs, err)
 			}
-			c, restartedAt = r.repairCondition(*s, state, c, due), state.RestartedAt
+			c, restartedAt = r.repairCondition(*s, state, step.proxy, c, due), state.RestartedAt
 		} else {
 			meta.RemoveStatusCondition(&next.Status.Conditions, "ToolsRead")
 		}

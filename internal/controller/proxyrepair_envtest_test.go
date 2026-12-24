@@ -1237,3 +1237,35 @@ func TestProxyRepairReadsTheServersOwnMCPServer(t *testing.T) {
 		t.Fatal("no restart")
 	}
 }
+
+// ToolHive made the restart and then the server went down: "the restart has not happened" would be false. With the old
+// proxy still there, the restart is missing whatever the server does.
+func TestProxyRepairSaysARestartIsMissingOnlyWithTheOldProxy(t *testing.T) {
+	for name, down := range map[string]func(*repairWorld){
+		"the server crashed":     func(w *repairWorld) { w.status("time-0", false, "containerd://9") },
+		"the server scaled to 0": func(w *repairWorld) { w.delete("time-0") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newRepairWorld(t, stdioSpec())
+			r := w.controller()
+			w.start(r)
+			w.fault(r)
+			w.replaceProxy()
+			down(w) // before Ambit looked
+			w.later(r, repairSettle+time.Second)
+			w.ready(metav1.ConditionTrue, "Running")
+			if c := meta.FindStatusCondition(w.server().Status.Conditions, "ToolsRead"); c == nil || c.Status != metav1.ConditionFalse {
+				t.Fatalf("ToolsRead %+v", c)
+			}
+		})
+		t.Run(name+", the old proxy", func(t *testing.T) {
+			w := newRepairWorld(t, stdioSpec())
+			r := w.controller()
+			w.start(r)
+			w.fault(r)
+			down(w)
+			w.later(r, repairSettle+time.Second)
+			w.ready(metav1.ConditionFalse, "ProxyNotRestarted")
+		})
+	}
+}

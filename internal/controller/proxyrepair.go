@@ -352,8 +352,8 @@ func proxyRestartedMessage(at string) string {
 }
 
 // repairCondition is what Ready says instead of c about a server that Ambit cannot repair: it no longer restarts the
-// proxy, or ToolHive did not make the restart it was asked for.
-func (r *Reconciler) repairCondition(s v1.Server, p proxyRepair, c metav1.Condition, due func(time.Time)) metav1.Condition {
+// proxy, or ToolHive did not make the restart it was asked for. proxy is the one that runs now, "" for none.
+func (r *Reconciler) repairCondition(s v1.Server, p proxyRepair, proxy string, c metav1.Condition, due func(time.Time)) metav1.Condition {
 	if c.Status != metav1.ConditionTrue || !p.Awaiting && p.Restarts < repairLimit {
 		return c
 	}
@@ -365,9 +365,13 @@ func (r *Reconciler) repairCondition(s v1.Server, p proxyRepair, c metav1.Condit
 		return c
 	}
 	command := fmt.Sprintf("kubectl -n %s rollout restart deployment/%s", r.Namespace, s.Name)
-	if p.Awaiting {
+	// Another proxy runs: the restart was made, also when the server went down before its tools were read.
+	if p.Awaiting && (proxy == "" || proxy == p.Proxy) {
 		return cond(metav1.ConditionFalse, "ProxyNotRestarted", "Ambit asked ToolHive to restart this server's proxy, the restart has not happened, and the server's tools cannot be read. "+
 			"Check that the ToolHive operator runs and that a new proxy pod can start, then restart the proxy: "+command)
+	}
+	if p.Restarts < repairLimit {
+		return c
 	}
 	return cond(metav1.ConditionFalse, "ProxyRestartsStopped", fmt.Sprintf("Ambit asked ToolHive to restart this server's proxy %d times and could still not read its tools, so it stopped. "+
 		"Check the server's pod, then restart the proxy: %s", p.Restarts, command))

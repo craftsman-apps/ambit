@@ -657,13 +657,19 @@ jobs:
           M_BENCH_CANDIDATE: ${{ needs.measure.outputs.bench-candidate }}
           ATTACK_PLAN: ${{ needs.plan.outputs.attack }}
           ATTACK_CALL: ${{ needs.attack-tests.result }}
+          ATTACK_JOIN: ${{ needs.attack-join.result }}
         run: |
           # The report is the attack gate: proof-summary reads attack-results.json and fails on any failed case or item,
           # or on not_run cases/items without an owner-approved not_run reason. A missing report fails the same way.
           # The job result of the call of ci.yml also counts: summary.json cannot say attack passed when attack-tests
-          # failed (for example a step after the last recorded case), so its real result is passed, not success.
+          # failed (for example a step after the last recorded case), so its real result is passed, not success. The same for
+          # attack-join: it can fail after it uploaded a report that passes.
           attack=(--skipped "attack=packages AP6 and AP7 are not in this commit")
-          if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi
+          if [ "$ATTACK_PLAN" = true ]; then
+            result=$ATTACK_CALL
+            if [ "$result" = success ]; then result=$ATTACK_JOIN; fi
+            attack=(--outcome "attack=$result")
+          fi
           # last: an older candidate's plan script does not know measure_only and may say attack=true, but the attack jobs did not run
           if [ "$MEASURE_ONLY" = true ]; then attack=(--skipped "attack=a measure-only run: the attack tests were not started"); fi
           rc=0

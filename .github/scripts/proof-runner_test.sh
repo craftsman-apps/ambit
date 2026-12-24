@@ -162,10 +162,25 @@ text = open(".github/workflows/release-proof.yml", encoding="utf-8").read()
 job = text.split("  collect:\n", 1)[1].split("\n  attack", 1)[0]
 step = job.split("id: summary\n", 1)[1].split("\n      - name:", 1)[0]
 assert "ATTACK_CALL: ${{ needs.attack-tests.result }}" in step, step
-assert 'if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi' in step, step
+assert "ATTACK_JOIN: ${{ needs.attack-join.result }}" in step, step
 assert "attack=(--outcome attack=success)" not in step, step
 PY
 echo "ok   collect passes the real attack-tests result to proof-summary, so summary.json fails when the call fails"
+# The outcome of the attack suite: success only when the called tests and attack-join both succeeded.
+python3 -I - .github/workflows/release-proof.yml "$tmp/outcome.sh" <<'PY'
+import sys, textwrap
+t = open(sys.argv[1]).read()
+a = t.index('          attack=(--skipped "attack=packages AP6'); b = t.index("          rc=0\n", a)
+open(sys.argv[2], "w").write(textwrap.dedent(t[a:b]) + 'echo "${attack[@]}"\n')
+PY
+outcome() { env ATTACK_PLAN="$1" MEASURE_ONLY="$2" ATTACK_CALL="$3" ATTACK_JOIN="$4" bash "$tmp/outcome.sh"; }
+[ "$(outcome true false success success)" = "--outcome attack=success" ] || { echo "FAIL: both succeeded: $(outcome true false success success)"; exit 1; }
+for join in failure cancelled skipped ""; do
+  [ "$(outcome true false success "$join")" = "--outcome attack=$join" ] || { echo "FAIL: attack-join '$join' does not reach the summary: $(outcome true false success "$join")"; exit 1; }
+done
+[ "$(outcome true false failure success)" = "--outcome attack=failure" ] || { echo "FAIL: the called tests' failure is lost"; exit 1; }
+[[ "$(outcome true true success skipped)" == "--skipped attack="* ]] || { echo "FAIL: a measure-only run"; exit 1; }
+echo "ok   summary.json fails the attack suite when attack-join did not succeed"
 for bad in schema no-cases case-fail case-not-run summary-failed summary-not-run summary-key summary-sum items-empty item-failed item-not-run item-malformed wrong-commit no-ambit; do
   cp "$tmp/attack/$bad.json" "$d/attack-results.json"
   if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: attack results $bad must fail the summary"; exit 1; fi

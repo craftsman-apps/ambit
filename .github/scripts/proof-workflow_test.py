@@ -241,7 +241,7 @@ def main():
     for key, value in (("M_CONTRACTS", "measure.outputs.contracts"), ("M_PODSEC", "measure.outputs.pod-security"), ("M_BENCH_PREVIOUS", "measure.outputs.bench-previous"),
                        ("M_BENCH_CANDIDATE", "measure.outputs.bench-candidate"), ("ATTACK_CALL", "attack-tests.result")):
         check(f"{key}: ${{{{ needs.{value} }}}}\n" in collect_job, f"collect takes {key} from {value}")
-    check('attack=(--outcome "attack=$ATTACK_CALL")' in collect_job and '          exit "$rc"\n      - name: The run fails' in collect_job,
+    check('          exit "$rc"\n      - name: The run fails' in collect_job,
           "the summary step uses the result of the attack call and exits with its status")
     for name in ("measure", "restarts", "rollback", "attack"):
         check(f"{name}={{0}}', steps.dl_{name}.outcome" in gate_step or f"{name}=${{{{ steps.dl_{name}.outcome }}}}" in gate_step,

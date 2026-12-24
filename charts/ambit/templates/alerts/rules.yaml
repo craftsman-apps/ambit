@@ -49,18 +49,56 @@ spec:
           annotations:
             summary: "{{`{{ $labels.deployment }}{{ $labels.statefulset }}`}} has fewer ready pods than it should for 10 minutes"
             description: "kubectl -n {{ $ns }} get pods; kubectl -n {{ $ns }} get events --sort-by=.lastTimestamp"
+        # The controller's main passes (controller="ambit") fail again and again: errors go up and no pass completes
+        # (controller_runtime_reconcile_total has result success, requeue or requeue_after when no error is returned). One
+        # error followed by a pass, a conflict that a later pass gets past, and a restart (the counters drop and the next
+        # pass completes) stay quiet; 15 minutes of failing passes with no completed pass fires.
+        - alert: AmbitControllerFailing
+          expr: |
+            (sum by (namespace) (increase(controller_runtime_reconcile_errors_total{namespace="{{ $ns }}", controller="ambit"}[15m])) > 0)
+              and on (namespace)
+            (sum by (namespace) (increase(controller_runtime_reconcile_total{namespace="{{ $ns }}", controller="ambit", result!="error"}[15m])) == 0)
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "Every pass of the Ambit controller ends with an error: changes of access rules, budgets and models may not be applied"
+            description: "No pass has succeeded for 15 minutes. Read the error: kubectl -n {{ $ns }} logs deploy/ambit-controller --tail=100 | grep -i error"
         {{- if .Values.limits.enabled }}
         - alert: AmbitBudgetStoreDown
-          expr: kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment=~"ambit-ratelimit|ambit-valkey"} == 0
+          expr: |
+            kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="ambit-ratelimit"} == 0
+              or
+            kube_statefulset_status_replicas_ready{namespace="{{ $ns }}", statefulset="ambit-valkey"} == 0
           for: 1m
           labels: { severity: critical }
           annotations:
-            summary: "{{`{{ $labels.deployment }}`}} is down: budgets are not enforced"
+            summary: "{{`{{ $labels.deployment }}{{ $labels.statefulset }}`}} is down: budgets are not enforced"
             {{- if eq .Values.limits.failureMode "FailClosed" }}
             description: "limits.failureMode is FailClosed: the gateway refuses LLM and MCP requests until it is back."
             {{- else }}
             description: "limits.failureMode is FailOpen: requests pass uncounted until it is back."
             {{- end }}
+        - alert: AmbitBudgetReached
+          expr: max by (namespace, budget, limit) (ambit_budget_used_ratio{namespace="{{ $ns }}"}) > 1
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "Budget {{`{{ $labels.budget }}`}} is over its {{`{{ $labels.limit }}`}} limit"
+            description: "New requests of the group are refused until the window starts again. Raise the limit, or wait; see the Budget and its use on the Budgets page (docs/budgets.md)."
+        - alert: AmbitBudgetStoreWriteFailing
+          expr: min by (namespace) (ambit_budget_store_write_ok{namespace="{{ $ns }}"}) == 0
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "The budget counter store cannot write its append file: budgets still work, but a restart can lose their counters"
+            description: "The counter store answered INFO persistence with a failed append write or rewrite. Budgets stay enforced from memory, so nothing is refused now; a restart of the store can lose the day, week and month counters. Check its disk and memory: kubectl -n {{ $ns }} logs statefulset/ambit-valkey (or the external store when limits.valkey.external.address is set)."
+        - alert: AmbitBudgetStorePingFailing
+          expr: min by (namespace) (ambit_budget_store_ping_ok{namespace="{{ $ns }}"}) == 0
+          for: 1m
+          labels: { severity: critical }
+          annotations:
+            summary: "The budget counter store did not answer PING: budgets may not be counted or enforced"
+            description: "Valkey answered PING with an error, except NOPERM (which is unknown: no value and one log line), for example a full disk with appendfsync everysec, or a file that is still loading, or did not answer within 3 seconds (for example a volume that hangs). This also covers an external counter store and a store that refuses INFO. Check the store and the gateway's next requests: kubectl -n {{ $ns }} logs statefulset/ambit-valkey; with limits.valkey.external.address check the external store; limits.failureMode decides whether requests pass uncounted or are refused."
         {{- end }}
         {{- if (.Values.capture | default dict).enabled }}
         - alert: AmbitCaptureWindowNearLimit
@@ -154,16 +192,17 @@ spec:
           labels: { severity: critical }
           annotations:
             summary: "Audit records were lost in the last 10 minutes ({{`{{ $value | printf \"%.0f\" }}`}})"
-            description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n {{ $ns }} logs deploy/ambit-otel-collector"
+            description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n {{ $ns }} logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
         - alert: AmbitAuditSenderRefused
           # The receiver asks every sender for its bearer token (Secret ambit-otel-collector-token) and refuses a call without the right one before it reads
           # the body. The gateways have no counter of their own for a refused export, so this is the only place that shows it. The collector counts the call
           # only at the metrics level "detailed" (service.telemetry.metrics.level in files/otel-collector.yaml); the pattern takes the name with or without
-          # the unit suffix. Only the collector's pods count (other pods may serve gRPC with that metric name). It looks at 10 minutes and waits 15: a
+          # the unit suffix. Only the collector's pods count (other pods may serve gRPC with that metric name); summed by namespace, so a sender that
+          # alternates between the two collector pods still fires. It looks at 10 minutes and waits 15: a
           # sender that is refused all the time, or only now and then (the Hydra front and the gateways of a quiet install send rarely), fires about 16
           # minutes after the first refusal; a refusal that stops within about 4 minutes (old pods that are replaced at an upgrade) does not.
           expr: |
-            sum by (namespace, pod) (increase({__name__=~"rpc_server_call_duration(_seconds)?_count", namespace="{{ $ns }}", pod=~"ambit-otel-collector-.+", rpc_response_status_code="UNAUTHENTICATED"}[10m])) > 0
+            sum by (namespace) (increase({__name__=~"rpc_server_call_duration(_seconds)?_count", namespace="{{ $ns }}", pod=~"ambit-otel-collector-.+", rpc_response_status_code="UNAUTHENTICATED"}[10m])) > 0
           for: 15m
           labels: { severity: warning }
           annotations:
@@ -183,7 +222,28 @@ spec:
           labels: { severity: critical }
           annotations:
             summary: "The audit collector has no available pod: audit records are lost"
-            description: "While the collector is down, the gateways and Ambit's components cannot deliver their records. They drop and count them: the records are lost, not delayed. Read why: kubectl -n {{ $ns }} describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n {{ $ns }} logs deploy/ambit-otel-collector"
+            description: "While no collector pod is available, the gateways and Ambit's own components cannot deliver their records. The gateways drop them without counting them; Ambit's own components try again for 60 seconds (their queue holds up to 5,000 records or 16 MiB), then drop and count them. The records are lost, not delayed. Read why: kubectl -n {{ $ns }} describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n {{ $ns }} logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
+        {{- $gaps := printf `ambit_audit_gaps_total{namespace="%s"}` $ns }}
+        - alert: AmbitAuditGap
+          # Second branch: a gap that the console counted before its first scrape has no earlier sample for increase().
+          expr: |
+            sum by (namespace, part, reason) (increase({{ $gaps }}[10m])) > 0
+              or
+            sum by (namespace, part, reason) ({{ $gaps }} > 0 unless last_over_time({{ $gaps }}[10m] offset 10m))
+          labels: { severity: warning }
+          annotations:
+            summary: "Audit records can be missing ({{`{{ $labels.part }}`}}, {{`{{ $labels.reason }}`}})"
+            description: "A part of the audit path stopped without a clean end, or no audit collector was ready. Nobody can count the lost records. The Audit page shows the times; the console log has them too: kubectl -n {{ $ns }} logs deploy/ambit-console (docs/alerts.md)."
+        - alert: AmbitAuditQueueWaiting
+          # A collector pod's ClickHouse queue has not been empty for 15 minutes: ClickHouse is slow, away or refuses writes.
+          # The queue holds up to 64 MiB per pod; a stop of that pod loses what waits in it. Records dropped by a full queue or
+          # refused near the memory limit fire AmbitAuditLogsDropped; this warning fires while records only wait.
+          expr: max by (namespace, pod) (otelcol_exporter_queue_size{namespace="{{ $ns }}", exporter="clickhouse"}) > 0
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "The audit collector pod {{`{{ $labels.pod }}`}} has records waiting for ClickHouse for 15 minutes"
+            description: "ClickHouse is slow, away or refuses writes. Records wait in the collector pod's queue (up to 64 MiB); if the pod stops, they are lost. Check ClickHouse: kubectl -n {{ $ns }} get pods -l app.kubernetes.io/name=ambit-clickhouse; kubectl -n {{ $ns }} logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
         {{- if include "ambit.export.enabled" . }}
         {{- $sendEx := printf `{__name__=~"otelcol_exporter_send_failed_log_records(_total)?", namespace="%s", exporter=~"otlp(http)?/export"}` $ns }}
         {{- $enqEx := printf `{__name__=~"otelcol_exporter_enqueue_failed_log_records(_total)?", namespace="%s", exporter=~"otlp(http)?/export"}` $ns }}
@@ -203,26 +263,26 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "The OTLP export of audit records did not deliver {{`{{ $value | printf \"%.0f\" }}`}} records in the last 10 minutes"
-            description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n {{ $ns }} logs deploy/ambit-otel-collector (the failed sends), and kubectl -n {{ $ns }} logs deploy/ambit-otel-collector -c export-ca (the check of the CA Secret, when tls.caSecret is set)"
+            description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n {{ $ns }} logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200 (the failed sends), and kubectl -n {{ $ns }} logs -l app.kubernetes.io/name=ambit-otel-collector -c export-ca --prefix --tail=200 (the check of the CA Secret, when tls.caSecret is set)"
         {{- end }}
         - alert: AmbitConsoleAuditSendFailed
           expr: sum by (namespace, pod) (increase(ambit_console_audit_send_failures_total{namespace="{{ $ns }}"}[30m])) > 0
           labels: { severity: warning }
           annotations:
             summary: "The console could not send {{`{{ $value | printf \"%.0f\" }}`}} MCP app request or approval records to the collector in 30 minutes"
-            description: "The requests and decisions happened; the Audit page and otel_logs miss these records. The ServerRequest objects still hold them (kubectl -n {{ $ns }} get serverrequests). Read why: kubectl -n {{ $ns }} logs deploy/ambit-console | grep 'not delivered to the collector'; check the collector: kubectl -n {{ $ns }} logs deploy/ambit-otel-collector"
+            description: "The requests and decisions happened; the Audit page and otel_logs miss these records. The ServerRequest objects still hold them (kubectl -n {{ $ns }} get serverrequests). Read why: kubectl -n {{ $ns }} logs deploy/ambit-console | grep 'not delivered to the collector'; check the collector: kubectl -n {{ $ns }} logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
         - alert: AmbitAuthAuditSendFailed
           expr: sum by (namespace, pod) (increase(ambit_auth_audit_send_failures_total{namespace="{{ $ns }}"}[30m])) > 0
           labels: { severity: warning }
           annotations:
             summary: "ambit-auth could not send {{`{{ $value | printf \"%.0f\" }}`}} refusal records to the collector in 30 minutes"
-            description: "The refusals happened; the Audit page and otel_logs miss these records (the pod log of ambit-auth has a line for each refusal, and a summary line for repeats that were not recorded). Read why: kubectl -n {{ $ns }} logs deploy/ambit-auth | grep 'not delivered'; check the collector: kubectl -n {{ $ns }} logs deploy/ambit-otel-collector"
+            description: "The refusals happened; the Audit page and otel_logs miss these records (the pod log of ambit-auth has a line for each refusal, and a summary line for repeats that were not recorded). Read why: kubectl -n {{ $ns }} logs deploy/ambit-auth | grep 'not delivered'; check the collector: kubectl -n {{ $ns }} logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
         - alert: AmbitControllerRecordsDropped
           expr: sum by (namespace, reason) (increase(ambit_controller_record_dropped_total{namespace="{{ $ns }}"}[30m])) > 0
           labels: { severity: warning }
           annotations:
             summary: "The controller dropped records (access snapshots, MCP app removals) ({{`{{ $value | printf \"%.0f\" }}`}} in 30 minutes, reason {{`{{ $labels.reason }}`}})"
-            description: "The rules were applied; only the record is missing: an access review export for this time shows a gap (the next change or the daily record at 00:05 UTC writes the rules again), or an MCP app removal is not in the Audit page (the Git history or the Kubernetes audit log has it). send_failed: the collector was not reachable (kubectl -n {{ $ns }} logs deploy/ambit-otel-collector). queue_full: more records than the controller can send. too_large: the AccessRules together are larger than 1 MiB (kubectl -n {{ $ns }} logs deploy/ambit-controller | grep 'access snapshot')."
+            description: "The rules were applied; only the record is missing: an access review export for this time shows a gap (the next change or the daily record at 00:05 UTC writes the rules again), or an MCP app removal is not in the Audit page (the Git history or the Kubernetes audit log has it). send_failed: the collector was not reachable (kubectl -n {{ $ns }} logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200). queue_full: more records than the controller can send. too_large: the AccessRules together are larger than 1 MiB (kubectl -n {{ $ns }} logs deploy/ambit-controller | grep 'access snapshot')."
         {{- end }}
         # Agents (docs/agents.md): a stop is complete only when every Gateway accepted the stop policy.
         - alert: AmbitAgentStopNotConfirmed
@@ -309,7 +369,7 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "The guard dropped compression records ({{`{{ $value | printf \"%.0f\" }}`}} in 30 minutes, reason {{`{{ $labels.reason }}`}})"
-            description: "No call failed. The Savings page counts fewer compressed results than there were. send_failed: the collector was not reachable (kubectl -n {{ $ns }} logs deploy/ambit-otel-collector). queue_full: more records than the guard can send. no_groups: the gateway sent no groups."
+            description: "No call failed. The Savings page counts fewer compressed results than there were. send_failed: the collector was not reachable (kubectl -n {{ $ns }} logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200). queue_full: more records than the guard can send. no_groups: the gateway sent no groups."
         {{- end }}
         {{- end }}
 {{- if (.Values.oauth | default dict).enabled }}
@@ -340,9 +400,9 @@ spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-guard } }
   podMetricsEndpoints: [{ port: health }]
 {{- end }}
-{{- if and (.Values.notifications | default dict).enabled (not .Values.evidence.enabled) }}
+{{- if and (or .Values.limits.enabled (.Values.notifications | default dict).enabled) (not .Values.evidence.enabled) }}
 ---
-# The console's /metrics (ambit_console_notify_total), on its metrics port.
+# The console's /metrics (ambit_budget_used_ratio, ambit_budget_store_write_ok, ambit_console_notify_total), on its metrics port.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -354,9 +414,22 @@ spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
   podMetricsEndpoints: [{ port: metrics }]
 {{- end }}
+---
+# The controller's /metrics (ambit_controller_record_dropped_total, controller_runtime_reconcile_errors_total and
+# controller_runtime_reconcile_total), on its metrics port.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ambit-controller
+  {{- with .Values.alerts.labels }}
+  labels: {{ toJson . }}
+  {{- end }}
+spec:
+  selector: { matchLabels: { app.kubernetes.io/name: ambit-controller } }
+  podMetricsEndpoints: [{ port: metrics }]
 {{- if .Values.evidence.enabled }}
 ---
-# The console's /metrics (ambit_console_audit_send_failures_total), on its metrics port.
+# The console's /metrics (ambit_console_audit_send_failures_total, and the budget and notification metrics), on its metrics port.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -381,18 +454,6 @@ spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-auth } }
   podMetricsEndpoints: [{ port: ops }]
 {{- end }}
----
-# The controller's /metrics (ambit_controller_record_dropped_total), on its metrics port.
-apiVersion: monitoring.coreos.com/v1
-kind: PodMonitor
-metadata:
-  name: ambit-controller
-  {{- with .Values.alerts.labels }}
-  labels: {{ toJson . }}
-  {{- end }}
-spec:
-  selector: { matchLabels: { app.kubernetes.io/name: ambit-controller } }
-  podMetricsEndpoints: [{ port: metrics }]
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor

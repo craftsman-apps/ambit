@@ -22,7 +22,7 @@ console in the middle of its tests. Run cluster steps (image build, install, `ma
 `make test-ui`) one session at a time, as one locked unit:
 
 ```
-lockf /tmp/ambit-kind.lock sh -c 'make image install && test/step5.sh'
+lockf -k /tmp/ambit-kind.lock sh -c 'make image install && test/step5.sh'
 ```
 
 A second session's command waits until the first one finishes. Unit tests and envtest

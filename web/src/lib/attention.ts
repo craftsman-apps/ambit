@@ -14,7 +14,7 @@ export type { AttentionItem, Area, Kind, SectionId, Severity } from "@/lib/overv
 //   fails  a model, server, part of Ambit, agent stop, connection or access rule that is not working
 //   waits  a server request, changed tools, an unfinished add, an agent without an owner, a change that is not applied
 //   soon   a key (agent, service account or the person's own) that stops within 7 days
-//   near   a budget at 80% or more today (a budget the gateway has no room for is in "fails")
+//   near   a budget at 80% or more of a group or personal limit for the day, week or month (a budget the gateway has no room for is in "fails")
 
 type Text = [one: string, many: string]; // "{n}" is the count
 const KIND: Record<Kind, { area: Area; severity: Severity; path: string; text: Text; words: Text }> = {
@@ -33,7 +33,7 @@ const KIND: Record<Kind, { area: Area; severity: Severity; path: string; text: T
   "key-service": { area: "agents", severity: "soon", path: "/settings/service-accounts", text: ["A service account key stops within 7 days", "{n} service account keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
   "key-own": { area: "agents", severity: "soon", path: "/keys", text: ["One of your keys stops within 7 days", "{n} of your keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
   "budget-left-out": { area: "budgets", severity: "fails", path: "/budgets", text: ["A budget is not enforced: the gateway has no room for its limits", "{n} budgets are not enforced: the gateway has no room for their limits"], words: ["1 not enforced", "{n} not enforced"] },
-  budget: { area: "budgets", severity: "near", path: "/budgets", text: ["A budget is at 80% or more of today's limit", "{n} budgets are at 80% or more of today's limit"], words: ["1 near its limit", "{n} near their limit"] },
+  budget: { area: "budgets", severity: "near", path: "/budgets", text: ["A budget is at 80% or more of a limit", "{n} budgets are at 80% or more of a limit"], words: ["1 near its limit", "{n} near their limit"] },
   change: { area: "rules", severity: "waits", path: "/access-rules", text: ["An access change is not active yet", "{n} access changes are not active yet"], words: ["1 not active yet", "{n} not active yet"] },
   rule: { area: "rules", severity: "fails", path: "/access-rules", text: ["An access rule is not applied", "{n} access rules are not applied"], words: ["1 need attention", "{n} need attention"] },
 };
@@ -129,15 +129,38 @@ export function useAttentionState(): AttentionState {
   }
   add("key-own", ownKeys.filter((k) => k.status === "stops-soon" && !k.agent).map((k) => k.name));
   if (!admin) add("key-agent", ownKeys.filter((k) => k.status === "stops-soon" && k.agent).map((k) => k.agent!)); // an admin has them in the list of all keys
-  // `users` is null in the answer when nobody used the budget today (an empty Go slice), and a mock may leave a field out.
-  const near = budgets.filter((b) => {
+  // Near its limit: a group or personal limit of the day, week or month window at 80% or more. The older day fields
+  // also count for the shapes that carry no limits list.
+  const near = new Map<string, Set<string>>();
+  const addNear = (group: string, window: string) => {
+    if (!near.has(group)) near.set(group, new Set());
+    near.get(group)!.add(window);
+  };
+  const windowed = (w: string) => w === "day" || w === "week" || w === "month";
+  for (const b of budgets) {
+    for (const l of b.limits ?? []) {
+      if (!windowed(l.window)) continue;
+      if (l.per === "group" && l.percent != null && l.percent >= 80) addNear(b.group, l.window);
+      if (l.per === "person" && (l.users ?? []).some((u) => u.percent != null && u.percent >= 80)) addNear(b.group, l.window);
+    }
     const users = b.users ?? [];
-    return (b.groupLimit && b.groupUsed >= 0.8 * b.groupLimit) || (b.userLimit && users.some((u) => u.used >= 0.8 * b.userLimit!))
-      || (Number(b.groupDollarLimit) > 0 && b.groupSpent >= 0.8 * Number(b.groupDollarLimit))
-      || (Number(b.userDollarLimit) > 0 && users.some((u) => u.spent >= 0.8 * Number(b.userDollarLimit)));
-  });
+    if ((b.userLimit && users.some((u) => u.used >= 0.8 * b.userLimit!))
+      || (Number(b.userDollarLimit) > 0 && users.some((u) => u.spent >= 0.8 * Number(b.userDollarLimit)))) addNear(b.group, "day");
+  }
   add("budget-left-out", budgets.filter((b) => b.ready === "False" && b.reason === "TooManyLimits").map((b) => b.group));
-  add("budget", near.map((b) => b.group));
+  if (near.size > 0) {
+    const order = ["day", "week", "month"] as const;
+    const word = { day: "daily", week: "weekly", month: "monthly" } as const;
+    const present = order.filter((w) => [...near.values()].some((s) => s.has(w)));
+    const shown = present.map((w) => word[w]);
+    const phrase = shown.length === 1 ? shown[0] : shown.length === 2 ? `${shown[0]} or ${shown[1]}` : `${shown[0]}, ${shown[1]} or ${shown[2]}`;
+    const names = [...near.keys()];
+    const n = names.length;
+    const k = KIND.budget;
+    items.push({ kind: "budget", area: k.area, severity: k.severity, path: k.path, count: n, names,
+      line: n === 1 ? `A budget is at 80% or more of its ${phrase} limit` : `${n} budgets are at 80% or more of their ${phrase} limit`,
+      words: n === 1 ? k.words[0] : k.words[1].replace("{n}", String(n)), cta: n === 1 ? "Open" : `Review ${n}` });
+  }
   if (admin && config?.pending) add("change", [config.pending.step || "pending"], config.pending.error ? "fails" : "waits");
   if (admin) add("rule", rules.filter((r) => r.ready !== "True").map(label));
   return { items: sortItems(items), pending, failed, retry };

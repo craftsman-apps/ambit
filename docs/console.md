@@ -23,7 +23,7 @@ The top of the page lists what needs you. One line is one kind of problem, with 
 | **Fails now** | Something is not working. | A part of Ambit does not answer; a model or an MCP server is not ready; an access rule is not applied; an agent's stop is not confirmed by every gateway; one of your connections is broken |
 | **Waits for you** | Something waits for a decision. | MCP server requests (for admins and approvers); an MCP server whose tools changed; held email addresses; a model or app that was not added completely; an agent that lost its owner; an access change that is not active yet |
 | **Stops soon** | A key stops within 7 days. | An agent key; a service account key; one of your own keys |
-| **Near limit** | A limit is almost reached. | A budget at 80% or more of today's limit |
+| **Near limit** | A limit is almost reached. | A budget at 80% or more of a group or personal limit (day, week or month) |
 
 Lines are in this order: Fails now, Waits for you, Stops soon, Near limit. Several problems of one kind share one line, with up to three names (`4 MCP server requests wait for an approver: jira, linear, notion and 1 more`) and one button (`Review 4`). A single problem has its own line and the button **Open**. The button opens the page that has the problem.
 
@@ -48,7 +48,7 @@ Every card has the same parts: a title and one status word, one number with its 
 | **MCP servers** | Servers, and requests that wait | Servers that are not ready, changed tools, requests |
 | **Refusals and guard** | Calls refused in the last 24 hours | The newest refusals, and how many calls the prompt guard acted on |
 | **Agents and keys** | Agents | Agent stops, owners, keys and connections that need you |
-| **Budgets** | Budgets | Budgets at 80% or more of today's limit |
+| **Budgets** | Budgets | Budgets at 80% or more of a group or personal limit (day, week or month) |
 
 The status word is **OK**, **Check**, **Fails** or **Empty** (nothing exists yet). It is the worst problem in the card's area: **Fails** if any problem is "Fails now", **Check** for any other. Refusals and guard says **Check** when refused calls in the last 7 days are more than 25% (and at least 5) above the 7 days before. Colour is only a second sign: the word is always written. If a card cannot read its data, it shows the reason and **Retry**; the other cards stay.
 
@@ -58,7 +58,7 @@ While there is no model, no access rule, no first call, or you still sign in as 
 
 ### If you are not an admin
 
-You see your own areas: the models and MCP servers your access rules give you, your connections, keys and agents, and what you can use. There is no Health card, no Budgets card, no Refusals card and no chart. An approver also sees the server requests that wait. In 0.7.0 the chart of your own calls is not there yet.
+You see your own areas: the models and MCP servers your access rules give you, your connections, keys and agents, and what you can use. There is no Health card, no Budgets card, no Refusals card and no chart. An approver also sees the server requests that wait. In 0.7.0 the chart of your own calls is not there yet. See [What each person sees](#what-each-person-sees).
 
 ![The Overview at 390 pixels wide: one column, with the chart before the cards.](assets/console/overview-phone.png)
 
@@ -107,6 +107,58 @@ Every action needs a sign-in of the last 5 minutes. When the console answers tha
 ![The sign-in refusal page on a phone (390 pixels wide).](assets/console/sign-in-refused-phone-light.png)
 
 ![The sign-in refusal page on a phone in the dark color mode.](assets/console/sign-in-refused-phone-dark.png)
+
+## What each person sees
+
+The server decides what each person gets, not the page, so the same holds for a script that calls the console API with a console session. A person who is not an admin gets a catalogue without private fields, their own things, and the rules that apply to them; an approver also reads every server request. The argument limits of a rule are shown to the people the rule includes, so they are no place for private names.
+
+| What | A person who is not an admin | What only an admin also gets |
+|---|---|---|
+| **Models** | Name, provider, price, status, and which of their own groups (or their address) opens the model | The other groups and people, the key Secret, the provider's error text |
+| **MCP servers** | Name, transport, status, and the approved tools with their approved text. Of the tools that wait for approval: the names of changed tools, and the number of new ones | The address or image, who asked and who approved, the text of tools that are not approved |
+| **Access rules** | Only the rules that apply to them, with their own groups and address | The other rules, groups and people, who made a rule, the policy text |
+| **Server requests** | Their own requests | (an approver and an admin see every request, with its address) |
+| **Open configuration changes** (GitOps) | Nothing. An approver can follow the pull request of a server request | The list |
+| **Settings in the API** | No repository and no branch | Both (approvers too) |
+| **Errors of a test call or a connection** | A fixed text in plain words | The text of the server or provider |
+
+Keys, agents, usage and connections are each person's own, as before; who created an agent or issued its key is shown only when it was the reader. Where something is not open to the reader, a page says **Not open to you** (in audit-only mode, **No rule for you**).
+
+The same pages for a person who is not an admin, then for an admin:
+
+![MCP servers for a person who is not an admin: no column for the address or the approver, a server that no rule of theirs names says Not open to you, and the queue holds only their own requests.](assets/console/normal-user-servers.png)
+
+![MCP servers for an admin: the address, the rules, who approved, and the queue of requests.](assets/console/admin-servers.png)
+
+![An MCP server page for a person who is not an admin: the approved tools, and a box that says how many tools wait for an admin.](assets/console/normal-user-server-page.png)
+
+![The same kind of page for an admin, with the image and who approved the server.](assets/console/admin-server-page.png)
+
+## The person page
+
+`/people/<person ID>` answers "what can this person use, and why". It is for admins only. Other people see "Only admins can see this page", the same words for every person.
+
+The page is addressed by the [person ID](audit.md#person-ids) and not by the email address, so that the address is in no URL, no browser history and no access log. For an admin, a person's address on the Audit, Agents, Keys, server request and App pages opens the page. An admin who has only the address types it under **Settings → Offboarding → Open the page of a person**. There is no list of people. Scripts find the ID with `POST /api/people/lookup` and the body `{"email": "person@example.com"}`, then read `GET /api/people/{id}` (both admins only).
+
+- **Header:** the address, the state (active, held or offboarded) and the groups. Ambit reads groups only when a person signs in: to the console (also with `ambit key create`), or for an app or agent that they connect (OAuth). The page shows the groups of the last sign-in of each kind with its date, and counts the rules of all of them. An agent that was connected before the last sign-in for apps and agents keeps the groups of its own sign-in, for up to `oauth.maxGrantDays`: the page then says that the person may be able to use more than it lists. Tokens of your own identity provider can carry other groups, which the page does not count. Keys, their inactivity limit and Budgets go by the console sign-in only. Without any sign-in the page says that the groups are not known, and it counts no rule that names a group.
+- **What this person can use:** models, MCP servers and tools, each with the access rule that allows it, whether the rule names everyone, one of their groups or their address, and whether it allows the tool only with certain arguments. The answer comes from the same rule code that the gateway policy is compiled from. A held or offboarded person can use nothing. What the gateway does not serve is not listed: a refused server, an image server that has not answered yet, a grant with argument limits while protection is off, a model without a price when the groups of every sign-in of the person have a dollar budget, and a router that the gateway does not serve or whose models are all closed to the person. A router that is listed can still refuse a request that it routes to a model the person may not use. In [audit-only mode](guides/audit-only.md) the access rules refuse nothing, and the page says that the person can use more than the list shows. While a change of the rules is not active at the gateway, the page says that the list may differ from what the gateway allows.
+- **Keys, agents and app connections:** names, state, dates and the last use of keys and agents ("not known" without an audit trail). No key value and no token. Older keys, agents and app connections that carry no person ID may be missing.
+- **Budgets:** each budget in force of the person's groups, and each that counted their use, with one line for each limit as on the [Budgets page](budgets.md#the-budgets-page). The windows are the current minute, day, week and month (UTC): a limit for each person shows this person's use and nobody else's, and a limit for the group shows the group's use. "Use not known" means that the counter store did not answer, or that another person had the address in that window. When the store does not answer, a budget of another group cannot be found, and the page says so.
+- **Offboarding record**, when there is one, and a link to Audit filtered to the person.
+
+Each opening of the page is recorded: see [Who opened the page of a person](audit.md#who-opened-the-page-of-a-person). The page does not read again by itself; reload it to see new data.
+
+Only the present holder of an address has a page. An earlier holder, an erased person and an ID that Ambit does not know get the same answer: "Ambit has no page for this ID or address. Either it is not known, or the data of the person was erased. An erased person who is not offboarded can still use Ambit: check Settings → Offboarding." An erasure made with v0.8.3 or earlier also hides later holders of the address.
+
+Limits: Ambit stores no display name, so the page shows the address. A person who has never signed in to Ambit has no person ID and so no page: this covers a user who exists only over SCIM, and one who uses only tokens of your own identity provider. An address that SCIM provisioned again has no page until its next person signs in.
+
+![The person page for an admin: groups with the date of the last sign-in, the models and tools the person can use with the rule that allows each, their keys, agents, app connections and budgets.](assets/console/person-page.png)
+
+## The App page
+
+A row of **Settings → Apps** opens `/settings/apps/<name>`, for admins only. It shows what was set up at the provider (the preset's steps and the callback URL) and in Ambit (client ID, scopes, the three addresses, whether the app refers to a Secret for the client secret, the preset version), the servers that use the app and the people who connected it. The client secret is never shown. It has the actions of the Apps table: **Bind to its server**, **Remove** and, for an addition that stopped half way, **Finish**. Server names in **My connections** and on a server page link to it for admins.
+
+![The App page: the provider steps and callback URL, the settings in Ambit, the servers that use the app and the people who connected it.](assets/console/app-page.png)
 
 ## The Usage page
 

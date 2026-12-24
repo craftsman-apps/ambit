@@ -32,7 +32,7 @@ func blockList(emails string) *corev1.ConfigMap {
 func mustAccount(t *testing.T, s *KeyService, by Session, name, group string) Key {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, by, name, group, "GitHub Actions, repo web"); err != nil {
+	if _, err := s.CreateAccount(ctx, by, "", name, group, "GitHub Actions, repo web"); err != nil {
 		t.Fatal(err)
 	}
 	_, k, err := s.CreateAccountKey(ctx, by, name, "gha", ScopeLLM, 90)
@@ -85,7 +85,7 @@ func TestAccountNamesAndIdentity(t *testing.T) {
 func TestAccountRefusals(t *testing.T) {
 	s, clk := newKeySvc(t, blockList(`["blocked@example.com"]`))
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, adminA, "ci", "eng", "x"); err != nil {
+	if _, err := s.CreateAccount(ctx, adminA, "", "ci", "eng", "x"); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -101,11 +101,11 @@ func TestAccountRefusals(t *testing.T) {
 		{"ci-2", "eng", strings.Repeat("d", 201), ErrBadInput},
 		{"ci", "eng", "", ErrNameTaken},
 	} {
-		if _, err := s.CreateAccount(ctx, adminA, c.name, c.group, c.desc); !errors.Is(err, c.want) {
+		if _, err := s.CreateAccount(ctx, adminA, "", c.name, c.group, c.desc); !errors.Is(err, c.want) {
 			t.Errorf("create %q %q: %v, want %v", c.name, c.group, err, c.want)
 		}
 	}
-	if _, err := s.CreateAccount(ctx, adminA, "ci-2", "eng", strings.Repeat("d", 200)); err != nil {
+	if _, err := s.CreateAccount(ctx, adminA, "", "ci-2", "eng", strings.Repeat("d", 200)); err != nil {
 		t.Errorf("200 characters of description: %v", err)
 	}
 	// keys
@@ -136,7 +136,7 @@ func TestAccountRefusals(t *testing.T) {
 	clk.Set(t0.Add(2 * time.Hour))
 	s.created = nil
 	for i := range 10 {
-		if _, err := s.CreateAccount(ctx, adminA, "rate-"+string(rune('a'+i)), "eng", ""); err != nil {
+		if _, err := s.CreateAccount(ctx, adminA, "", "rate-"+string(rune('a'+i)), "eng", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -155,7 +155,7 @@ func TestAccountRefusals(t *testing.T) {
 	}
 	// switched off
 	s.Services.Enabled = false
-	if _, err := s.CreateAccount(ctx, adminA, "off", "eng", ""); !errors.Is(err, ErrServicesOff) {
+	if _, err := s.CreateAccount(ctx, adminA, "", "off", "eng", ""); !errors.Is(err, ErrServicesOff) {
 		t.Errorf("accounts off: %v", err)
 	}
 	if _, _, err := s.CreateAccountKey(ctx, adminB, "ci-2", "k", ScopeLLM, 30); !errors.Is(err, ErrServicesOff) {
@@ -165,7 +165,7 @@ func TestAccountRefusals(t *testing.T) {
 		t.Errorf("delete must work while switched off: %v", err)
 	}
 	s.Services.Enabled, s.Settings.Enabled = true, false
-	if _, err := s.CreateAccount(ctx, adminA, "off", "eng", ""); !errors.Is(err, ErrKeysOff) {
+	if _, err := s.CreateAccount(ctx, adminA, "", "off", "eng", ""); !errors.Is(err, ErrKeysOff) {
 		t.Errorf("keys off: %v", err)
 	}
 }
@@ -174,17 +174,17 @@ func TestTheTwoHundredFirstAccountIsRefused(t *testing.T) {
 	s, _ := newKeySvc(t)
 	ctx := context.Background()
 	for i := range maxAccounts {
-		if _, err := s.CreateAccount(ctx, adminA, fmt.Sprintf("a%03d", i), "eng", ""); err != nil {
+		if _, err := s.CreateAccount(ctx, adminA, "", fmt.Sprintf("a%03d", i), "eng", ""); err != nil {
 			t.Fatal(i, err)
 		}
 	}
-	if _, err := s.CreateAccount(ctx, adminA, "one-more", "eng", ""); !errors.Is(err, ErrTooManyAccounts) {
+	if _, err := s.CreateAccount(ctx, adminA, "", "one-more", "eng", ""); !errors.Is(err, ErrTooManyAccounts) {
 		t.Fatalf("201st: %v", err)
 	}
 	if err := s.DeleteAccount(ctx, adminA, "a000"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateAccount(ctx, adminA, "one-more", "eng", ""); err != nil {
+	if _, err := s.CreateAccount(ctx, adminA, "", "one-more", "eng", ""); err != nil {
 		t.Fatalf("a tombstone does not count as live: %v", err)
 	}
 }
@@ -199,7 +199,7 @@ func TestAccountNameStaysTaken(t *testing.T) {
 		"unlabelled": {ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ambit-system"}, Data: map[string][]byte{"owner.json": []byte(`{"email":"` + id + `","kind":"service-account","groups":["eng"]}`)}},
 	} {
 		s, _ := newKeySvc(t, obj)
-		if _, err := s.CreateAccount(context.Background(), adminA, "ci", "eng", ""); !errors.Is(err, ErrNameTaken) {
+		if _, err := s.CreateAccount(context.Background(), adminA, "", "ci", "eng", ""); !errors.Is(err, ErrNameTaken) {
 			t.Errorf("%s record: %v", label, err)
 		}
 	}
@@ -212,7 +212,7 @@ func TestAccountNameStaysTaken(t *testing.T) {
 	if err := s.DeleteAccount(ctx, adminA, "ci"); err != nil {
 		t.Fatalf("delete is idempotent: %v", err)
 	}
-	if _, err := s.CreateAccount(ctx, adminA, "ci", "eng", ""); !errors.Is(err, ErrNameTaken) {
+	if _, err := s.CreateAccount(ctx, adminA, "", "ci", "eng", ""); !errors.Is(err, ErrNameTaken) {
 		t.Fatalf("after delete: %v", err)
 	}
 	if _, _, err := s.CreateAccountKey(ctx, adminA, "ci", "k", ScopeLLM, 30); !errors.Is(err, ErrNoAccount) {
@@ -306,7 +306,7 @@ func TestRepairOfAccountKeys(t *testing.T) {
 		if err := s.Client.Get(ctx, client.ObjectKey{Namespace: "ambit-system", Name: "ambit-key-owner-" + ownerHash(k.Email)}, &sec); err != nil {
 			t.Errorf("record of %s deleted: %v", k.Email, err)
 		}
-		if _, err := s.CreateAccount(ctx, adminA, strings.TrimSuffix(k.Email, identity.ServiceDomain), "eng", ""); !errors.Is(err, ErrNameTaken) {
+		if _, err := s.CreateAccount(ctx, adminA, "", strings.TrimSuffix(k.Email, identity.ServiceDomain), "eng", ""); !errors.Is(err, ErrNameTaken) {
 			t.Errorf("name %s free again: %v", k.Email, err)
 		}
 	}
@@ -482,7 +482,7 @@ func TestExposureRaceWithKeyCreation(t *testing.T) {
 	for run := range 50 {
 		s, _ := newKeySvc(t)
 		ctx := context.Background()
-		if _, err := s.CreateAccount(ctx, adminA, "ci", "eng", ""); err != nil {
+		if _, err := s.CreateAccount(ctx, adminA, "", "ci", "eng", ""); err != nil {
 			t.Fatal(err)
 		}
 		var wg sync.WaitGroup
@@ -520,7 +520,7 @@ func TestCreateKeyAndDeleteAccountConcurrently(t *testing.T) {
 	for run := range 20 {
 		s, _ := newKeySvc(t)
 		ctx := context.Background()
-		if _, err := s.CreateAccount(ctx, adminA, "ci", "eng", ""); err != nil {
+		if _, err := s.CreateAccount(ctx, adminA, "", "ci", "eng", ""); err != nil {
 			t.Fatal(err)
 		}
 		var wg sync.WaitGroup

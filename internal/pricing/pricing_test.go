@@ -108,3 +108,40 @@ func TestByModelCachedInputPrice(t *testing.T) {
 		t.Error("Models with different input prices must have no price")
 	}
 }
+
+// Issue 1193: the cache-write price is optional, like the cached-input price, and each is kept on its own. When the Models of
+// one name disagree, reads are counted at the input price and writes at the highest of their prices, so neither is undercounted.
+func TestByModelCacheWritePrice(t *testing.T) {
+	model := func(name, read, write string) v1.Model {
+		return v1.Model{Spec: v1.ModelSpec{Model: name, Price: &v1.ModelPrice{InputPerMillionTokens: "3", OutputPerMillionTokens: "15",
+			CachedInputPerMillionTokens: read, CacheWriteInputPerMillionTokens: write}}}
+	}
+	got := ByModel([]v1.Model{
+		model("agree", "0.3", "3.75"), model("agree", "0.3", "3.75"),
+		model("write-differs", "0.3", "3.75"), model("write-differs", "0.3", ""),
+		model("read-differs", "0.3", "3.75"), model("read-differs", "0.5", "3.75"),
+		model("write-two", "0.3", "3.75"), model("write-two", "0.3", "6"),
+		model("write-below-input", "0.3", "1"), model("write-below-input", "0.3", ""),
+	})
+	for name, want := range map[string][2]string{"agree": {"0.3", "3.75"}, "write-differs": {"0.3", "3.75"}, "read-differs": {"", "3.75"},
+		"write-two": {"0.3", "6"}, "write-below-input": {"0.3", "3"}} {
+		p, ok := got[name]
+		if !ok || p.CachedInputPerMillionTokens != want[0] || p.CacheWriteInputPerMillionTokens != want[1] {
+			t.Errorf("%s: %+v %v, want cache prices %v", name, p, ok, want)
+		}
+	}
+}
+
+// A month cap counts in units of $0.0001, so that it can be larger than a day cap.
+func TestMonthUnits(t *testing.T) {
+	for in, want := range map[string]uint32{"5000": 50_000_000, "0.0001": 1, "429496.72": 4_294_967_200, "1.5": 15_000} {
+		if got, err := MonthUnits(in); err != nil || got != want {
+			t.Errorf("%s: %d %v, want %d", in, got, err, want)
+		}
+	}
+	for in, want := range map[string]string{"0": "positive", "0.00001": "4 decimals", "429496.73": "largest", "429496.7201": "largest", "1000000": "largest", "-1": "positive", "1e3": "like"} {
+		if _, err := MonthUnits(in); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want an error about %q", in, err, want)
+		}
+	}
+}

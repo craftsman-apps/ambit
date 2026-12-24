@@ -40,6 +40,13 @@ func TestLimitFieldsNameTheLimitThatRefused(t *testing.T) {
 			s.UserDollarsPerDay = "0.5"
 		}),
 		limitBudget("ops", "ops", func(s *v1.BudgetSpec) { s.GroupRequestsPerDay = ptr.To[int64](100) }), // same number as eng's, another group
+		// $5 a month is 50000 units of $0.0001, the number of sales' $0.50 a day: the month's number is 50001.
+		limitBudget("qa", "qa", func(s *v1.BudgetSpec) {
+			s.GroupDollarsPerMonth = "5"
+			s.UserDollarsPerMonth = "40"
+			s.GroupDollarsPerWeek = "3"
+			s.UserDollarsPerWeek = "1"
+		}),
 	})
 	if len(fields) != 2 {
 		t.Fatalf("%d fields", len(fields))
@@ -77,6 +84,10 @@ func TestLimitFieldsNameTheLimitThatRefused(t *testing.T) {
 		{"the same number in two groups: only the person's own", "10", []any{"sales"}, "user:requests:day", "sales"},
 		{"a person in both groups gets both limits", "10", []any{"eng", "sales"}, "user:requests:day,user:requests:minute", "eng,sales"},
 		{"a group's dollar limit", "500000", []any{"eng"}, "group:dollars:day", "eng"},
+		{"a month limit", "50001", []any{"qa", "sales"}, "group:dollars:month", "qa"},
+		{"a person's month limit", "400000", []any{"qa"}, "user:dollars:month", "qa"},
+		{"a week limit", "300000", []any{"qa"}, "group:dollars:week", "qa"},
+		{"a person's week limit", "100000", []any{"qa"}, "user:dollars:week", "qa"},
 		{"a person's dollar limit", "50000", []any{"sales"}, "user:dollars:day", "sales"},
 		{"a number no Budget has", "7", []any{"eng"}, "", ""},
 		{"not a Budget refusal", "", []any{"eng"}, "", ""},

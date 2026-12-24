@@ -63,6 +63,7 @@ type req struct {
 	unknownID       any  // request metadata ambit_unknown_id (the chart's transformation)
 	proxyError      string
 	nilMetadata     bool
+	answerHeaders   map[string]any // headers of the answer (the chart's policy ambit-mcp-version marks its answers)
 }
 
 func (r req) eval(t *testing.T, expr string) string {
@@ -117,6 +118,10 @@ func (r req) eval(t *testing.T, expr string) string {
 	if r.noHostname {
 		destination = map[string]any{}
 	}
+	answer := r.answerHeaders
+	if answer == nil {
+		answer = map[string]any{}
+	}
 	var metadataValue any = metadata
 	if r.nilMetadata {
 		metadataValue = nil
@@ -124,7 +129,7 @@ func (r req) eval(t *testing.T, expr string) string {
 	v, _, err := prg.Eval(map[string]any{
 		"destination": destination,
 		"request":     map[string]any{"host": r.host, "headers": headers, "startTime": types.Timestamp{Time: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}},
-		"response":    map[string]any{"code": r.code}, "jwt": jwt, "apiKey": key, "mcp": mcp, "llm": llm, "guardrails": guardrails,
+		"response":    map[string]any{"code": r.code, "headers": answer}, "jwt": jwt, "apiKey": key, "mcp": mcp, "llm": llm, "guardrails": guardrails,
 		"metadata": metadataValue, "mcpGuardrails": mcpGuardrails, "proxy": proxy,
 		"source": map[string]any{"address": cmpDefault(r.sourceAddr, "10.1.2.3")}})
 	if err != nil {
@@ -317,6 +322,46 @@ func TestRefusalOnTheFrontDoor(t *testing.T) {
 	} {
 		if got := c.r.eval(t, expr); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// The answers of the chart's policy ambit-mcp-version (charts/ambit/templates/mcp.yaml) are no 401 or 403: the reason is
+// read from the mark on the answer, on both MCP hosts, and in audit-only mode too.
+func TestRefusalOfAVersionOrAnEventStream(t *testing.T) {
+	in := refusalCatalog(t, true)
+	pub := in
+	pub.Public = true
+	audit := refusalCatalog(t, false)
+	key := personKey("a@example.com", "ml")
+	mark := func(v string) map[string]any { return map[string]any{"x-ambit-refusal": v} }
+	for _, c := range []struct {
+		name string
+		in   RefusalInput
+		r    req
+		want string
+	}{
+		{"a GET on the MCP path", in, req{host: "mcp.example.com", code: 405, key: key, answerHeaders: mark("event-stream")}, "event-stream"},
+		{"subscriptions/listen", in, req{host: "mcp.example.com", code: 400, key: key, answerHeaders: mark("event-stream")}, "event-stream"},
+		{"a newer version", in, req{host: "mcp.example.com", code: 400, key: key, answerHeaders: mark("mcp-version")}, "mcp-version"},
+		{"a newer version on the front door", pub, req{host: "mcp-public.example.com", code: 400, key: key, answerHeaders: mark("mcp-version")}, "mcp-version"},
+		{"a GET on the front door", pub, req{host: "mcp-public.example.com", code: 405, key: key, answerHeaders: mark("event-stream")}, "event-stream"},
+		{"audit-only mode refuses these too", audit, req{host: "mcp.example.com", code: 400, key: key, answerHeaders: mark("mcp-version")}, "mcp-version"},
+		{"a 400 without the mark is not one of them", in, req{host: "mcp.example.com", code: 400, key: key}, ""},
+		{"a model provider cannot set the reason", in, req{host: "llm.example.com", code: 400, key: key, answerHeaders: mark("mcp-version")}, ""},
+		{"another value of the mark is no reason", in, req{host: "mcp.example.com", code: 400, key: key, answerHeaders: mark("no-rule")}, ""},
+		{"the mark on a served answer is no reason", in, req{host: "mcp.example.com", code: 200, key: key, answerHeaders: mark("mcp-version")}, ""},
+		{"an MCP server cannot set the reason", in, req{host: "mcp.example.com", code: 400, key: key, tool: []string{"time", "now"}, proxyError: "mcp: upstream error: 400 Bad Request", answerHeaders: mark("mcp-version")}, ""},
+		{"an MCP server cannot set the reason with 405", in, req{host: "mcp.example.com", code: 405, key: key, tool: []string{"time", "now"}, proxyError: "mcp: upstream error: 405 Method Not Allowed", answerHeaders: mark("event-stream")}, ""},
+	} {
+		expr, _ := RefusalExpr(c.in)
+		if got := c.r.eval(t, expr); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	for _, code := range []string{"event-stream", "mcp-version"} {
+		if !slices.Contains(RefusalCodes, code) {
+			t.Errorf("RefusalCodes has no %q: the Audit filter refuses it", code)
 		}
 	}
 }

@@ -8,6 +8,187 @@ For upgrade steps in detail, read [docs/upgrading.md](docs/upgrading.md).
 
 Each pull request adds a file in changelog/unreleased/ (see its README); the release assembles them here.
 
+## 0.10.0 (2026-12-24)
+
+Ambit 0.10.0 is a minor release after 0.9.0. Upgrade from 0.9.0 with `ambit upgrade`.
+**Open MCP sessions end during the upgrade, a client that accepts only an MCP version newer than 2025-11-25 stops working,
+and the gateway pods need one restart after the upgrade.** 0.10.0 adds week and month dollar budgets with cost messages,
+a page for each person and each app, and one MCP version for all clients. The release has security fixes in several areas;
+advisories follow after the release. **Read the upgrade notes** ([Upgrading](docs/upgrading.md#to-0100-what-to-do-in-order-0100)).
+The agents, the public front door, OAuth sign-in, the injection guard and the Sessions API are still experimental.
+
+### What is new
+
+**Security fixes**
+
+- Security fixes in budgets, the guard, the console, the MCP gateway, app connections, erasure, sign-in, the controller and
+  the bundled services. Advisories follow after the release.
+
+**Budgets and prices**
+
+- Dollar limits per week and per month, next to the daily ones, for a group and for each person.
+- A webhook message at 80 % and 100 % of a group's limit, and a Budgets page that shows each limit with what is used.
+- Cache reads count at the cached price, and a Model can have a price for writing to the cache.
+- The bundled Valkey keeps the budget counts on a volume, so a restart no longer sets them to zero.
+
+**MCP**
+
+- The gateway speaks MCP 2025-11-25 and older with every client, and keeps no event stream open.
+- An MCP server from an image can have a temporary folder.
+
+**Console**
+
+- A page for each person and for each app. A person who is not an admin gets a catalogue without private fields.
+
+**Audit trail**
+
+- Two collector pods, so that a restart of one part keeps the audit records. The Audit page shows the times in which
+  records can be missing.
+- In an upgrade, the old collector pod keeps running for 60 seconds after a new one is Ready, so that the records that
+  wait are written first.
+
+**Upstream updates**
+
+- ToolHive 0.81.0, the ToolHive registry API v1.9.0, ClickHouse 26.3.83.10, Valkey 9.2.2 and, in the CLI, the Helm library v4.3.3.
+
+### Upgrade notes
+
+Run `ambit upgrade` (or `ambit upgrade --local`). It upgrades the dependency CRDs (the ToolHive CRDs 0.81.0), then
+`ambit-crds` (new optional fields of `Budget`, `Model` and `Server`), then `ambit`, keeps your Helm values, and lists the
+sections of [Upgrading](docs/upgrading.md) that apply. With Helm only, keep that order and use `--reset-then-reuse-values`
+(not `--reuse-values`). Then restart the gateway pods once:
+`kubectl -n ambit-system rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'`.
+If you use the `ambit validate` workflow, raise its image tag to `0.10.0`.
+The short list of steps is [To 0.10.0: what to do, in order](docs/upgrading.md#to-0100-what-to-do-in-order-0100).
+The two audit collector pods now have a default memory limit of 512Mi each; a limit that you set is kept.
+
+### Verify the image signature
+
+With cosign 3 or newer:
+
+```sh
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.10.0 \
+  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.10.0 \
+  --certificate-github-workflow-repository craftsman-apps/ambit \
+  --certificate-github-workflow-trigger push \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The same command with `ghcr.io/craftsman-apps/charts/ambit:0.10.0` or `ghcr.io/craftsman-apps/charts/ambit-crds:0.10.0` verifies a chart.
+Every release file has a `.sigstore.json` file and a build provenance that `gh attestation verify` checks; see
+[Verify a download](docs/install.md#verify-a-download).
+
+### Known limits and open issues
+
+- **A client or server that accepts only an MCP version newer than 2025-11-25 does not work.**
+- **The gateway keeps no open event stream,** and `background` requests on `/v1/responses` are not supported.
+- **With `protection.enabled`, tools that ask for more input during a call are not supported yet.**
+- **If the audit database is away when a collector stops,** the records that wait in that collector are lost. The same is true up to about 45 seconds after it came back, because a failed batch waits for its next try.
+- **The person page can list too little** for agents that were connected before the upgrade.
+- **After the pod or the container of a `stdio` server restarts,** some servers answer again only after a restart of their
+  proxy. See [Server versions and restarts](docs/mcp-gateway.md#server-versions-and-restarts).
+- **MCP server proxies in one namespace can read each other's pod specs.** Run MCP servers that must not see each other in
+  separate namespaces. See [Pod Security and service accounts](docs/install.md#pod-security-and-service-accounts).
+- **Free text that an admin writes is stored as written.** The reason of a capture window and the case reference of a view
+  are not masked, and they appear in the capture records and in the audit export. Do not write personal data in them.
+- **Capture has limits.** One admin can start capture alone, and the captured person is not told. Masking is pattern-based.
+  A file that an admin downloads is outside the retention. Images, embeddings and the raw request to the model provider are
+  not captured. See [Compliance](docs/compliance.md#limits).
+- **The Sessions API and the Sessions page are experimental**, and they need the audit trail (`evidence.enabled`, on by default).
+- **Tool approval limits.** The earlier approvals of tools that a server no longer lists are kept up to 2000 approvals or
+  256 KiB of stored names and fingerprints. A tool whose definition is above 32 KiB waits until the server makes it shorter.
+  A per-person server with no reader chosen is not pinned: its tools pass without approval.
+- **The MCP guard does not see JSON-RPC errors, log and progress notifications, and sampling or elicitation requests from an
+  MCP server**; they reach the client unmasked, because agentgateway sends only successful results to the guard
+  ([agentgateway issue 4245](https://github.com/agentgateway/agentgateway/issues/4245), Ambit #333). This is why a server on
+  the front door needs the written acknowledgment.
+- **Delivery of audit records is best effort** (a record can be dropped). A connection refused before any HTTP request (no
+  PROXY protocol header, a wrong TLS name) is not recorded.
+- **MCP sessions end when an MCP server is added or removed** (agentgateway v1.8, #943). A client that follows the MCP
+  specification starts a new session.
+- **Tokens of your own identity provider** (`llm.jwt`, `mcp.jwt`) are still looked up by email for an address's current person
+  (see Upgrading, "binds each email address to one account").
+- Front door: an MCP session that is already open keeps a server that was taken off the front door until the session ends; its
+  tool calls are still refused (#401). The stop of an agent with a key has not been measured on the public gateway (#410).
+- **No hosted platform has been tested with a live account**, neither with a key nor with OAuth.
+- **Google presets:** Google's MCP servers refuse tokens of an OAuth client that is not marked "Use this client for an
+  AI-powered agent". A run of a Google preset through the console has not been done (#947). See [MCP servers and apps](docs/presets.md).
+- The monday.com, Databricks and PagerDuty presets are not offered in the console until they pass the live check again (#244).
+- winget and Scoop are available only when the maintainers have set them up; the release skips them with a notice otherwise.
+  On Windows, use `install.ps1` or npm.
+
+### All changes
+
+- The service account token guard behind the sign-in admin proxy, the Dex API proxy and the console's internal API now says in its log why it refused a caller (no token, not authenticated, wrong audience, another account, no pod), with the audience it expected, the number of refusals left out since the last line, and the API server's text when it gives one; at most one line for each reason in 10 seconds. The token is never logged.
+- The Audit page shows the times that Ambit saw in which audit records can be missing: a gateway, the guard, the controller, `ambit-auth` or the collector stopped without a clean end, or no collector was ready. The record is also in the evidence export (`audit-gaps.csv`), in the copy for your monitoring (new fields `ambit.gap.id`, `ambit.gap.part`, `ambit.gap.reason`, `ambit.gap.from`, `ambit.gap.to`), and in the metric `ambit_audit_gaps_total` with the new alert `AmbitAuditGap`. With the audit trail on, the console's Role gets `get`, `list` and `watch` on pods in the release namespace.
+- Budgets send a webhook message at 80 % and 100 % of a group's day, week or month limit by default (`alertAtPercent` changes the thresholds; events `budget_warning` and `budget_reached`), kept in `Budget.status.alerts` so a restart sends no duplicate. Do not put a person's name in a Budget's name: the message shows it.
+- The console has `patch` on `budgets/status` (only with `limits.enabled` and `notifications.enabled`) and publishes `ambit_budget_used_ratio{budget,limit}`, `ambit_budget_store_write_ok` and `ambit_budget_store_ping_ok`; new alerts `AmbitBudgetReached`, `AmbitBudgetStoreWriteFailing` and `AmbitBudgetStorePingFailing`.
+- The Overview's "near its limit" item covers group and personal week and month limits too, and no longer says "today's limit".
+- A `Budget` can limit estimated dollars per week (Monday to Monday, UTC) and per calendar month, for the group and for each person: `groupDollarsPerWeek`, `userDollarsPerWeek`, `groupDollarsPerMonth` and `userDollarsPerMonth`. A month limit can be up to $429,496.72 and counts in steps of $0.0001. These limits need a counter store that keeps its data.
+- A Budget refusal's `Retry-After` header can be up to 31 days.
+- **Budgets page:** one line for each limit with what is used, the percent and the reset time in UTC and in your own time. Week and month dollar limits can be set in the form.
+- **The form counts the gateway's 16 limits** and refuses a change that would raise the number above 16, also before a pull request in GitOps mode.
+- After the counter store lost its counts, the page says from when it has counted.
+- Once a day the console has the bundled Valkey rewrite its file, so that an ended counter key leaves the volume.
+- Normal users see a catalogue without private fields. The console now sends a person who is not an admin only the models, servers and approved tools they can read about, their own requests, keys, agents and usage, and the access rules that apply to them; pages say "Not open to you" where something is not open. Approvers still see every server request. `GET /api/changes` is for admins only. See "What each person sees" in the console docs, and `docs/upgrading.md` if you have scripts that read the console API.
+- A server address that contains a user name and password is now refused when a server is added or asked for.
+- The approval card shows all settings of a request.
+- The bundled Valkey keeps the budget counters on a volume (`limits.valkey.persistence`, on by default, 1Gi of the default StorageClass), so a restart no longer sets them to zero. `ambit-valkey` is now a StatefulSet; the counts of the current minute and day are lost once at this upgrade. See [Upgrading](docs/upgrading.md).
+- Build: updated Go modules and web packages: Kubernetes libraries v0.37.4, golang.org/x/crypto v0.62.0, golang.org/x/net v0.65.0, golang.org/x/sys v0.51.0, golang.org/x/term v0.49.0, golang.org/x/text v0.45.0, MCP Go SDK v1.9.1; @tanstack/react-query 5.108.7, @tanstack/react-router 1.171.0, @fontsource/ibm-plex-mono 5.3.2, @playwright/test 1.66.0 and Vite 8.4.4. The Go image digest and the setup-oras action commit are new, still pinned.
+- **Budgets and Usage price prompt caching the same way.** A spending limit now counts cache reads at `spec.price.cachedInputPerMillionTokens` (before: the input price), and both use the new optional `spec.price.cacheWriteInputPerMillionTokens` for cache writes. A Model without these prices costs the same as before. With a cache-read price, a dollar limit lasts longer for cached work; a cache-write price above the input price uses it faster ([#1193](https://github.com/craftsman-apps/ambit/issues/1193)).
+- **The message of a Budget refusal says how long to wait** (for example "Try again in about 5 hours (17342 seconds)."), so a coding tool that shows no headers shows it too. It is one text for every limit and does not name the limit ([#1200](https://github.com/craftsman-apps/ambit/issues/1200)).
+- The statements that `POST /api/capture/erase` prints, and those in `docs/offboarding.md`, now also find an email address that was in a searched URL in the access records (`url.path`, `url.query`): the new statements empty those two fields, and the record's body where it holds the address, and keep the record.
+- An erasure also removes the groups that were kept from the sign-ins of the erased person.
+- With `protection.enabled`, the guard refuses a tool call that carries `inputResponses` or `requestState` ("Ambit cannot check this kind of tool call"), and withholds a result whose `resultType` is not `complete` (Audit reason `unchecked-kind`). The same holds for an answer to a tool call that has no `content` list, and a tool list whose `resultType` is not `complete` is withheld.
+- A result of `resources/read` or `prompts/get` without its list is withheld too, and a part of a result that the guard does not check is not sent.
+- The guard uses the newest tool list when it decides on a call: a tool that a list shows with a definition that is not the approved one is refused at once. For a shared server that goes back to the approved definition, the tool works again after the next read of its tools and a new tool list.
+- On a server with `connection`, a call is refused when the gateway cannot tell which person calls (an API key made before keys named their person, a service account, an agent that acts as itself).
+- `Server` has a new status field, `toolsReadAt`: upgrade `ambit-crds` before `ambit`.
+- A shared server whose tools could not be read shows it: the Server condition `ToolsRead=False` (`ReadFailed`) and a line on its page in the console. The next tool read is planned from the oldest last read.
+- **The MCP gateway speaks one MCP version with every client: 2025-11-25 and older.** A request in a newer version gets the standard answer with the list of versions (HTTP 400, JSON-RPC error `-32022`), and client libraries that can speak an older version then connect by themselves. A client that is set to only a newer version stops working. `server/discover` gets this answer in every version. Audit reason: `mcp-version`. See [MCP versions](docs/mcp-gateway.md#mcp-versions).
+- **The MCP gateway keeps no event stream open.** A `GET` on the MCP address is answered with HTTP 405, and `subscriptions/listen` is refused. A client sees a changed tool list at its next request for the list. Audit reason: `event-stream`. Usage, the Overview and Sessions do not count requests refused with `mcp-version` or `event-stream`; Audit and the evidence export keep them.
+- In audit-only mode, `completion/complete` was answered HTTP 503 in 0.9.0. It works again.
+- Changed: a call to a tool that you may not use, or that does not exist, now says "This tool is not available to you, or it does not exist. Ask your Ambit admin for access." instead of "unknown resource". The HTTP status (400) and the JSON-RPC code (`-32602`) are the same. Issue [#1194](https://github.com/craftsman-apps/ambit/issues/1194).
+- A server from an image that also speaks a newer MCP version is asked in 2025-11-25. One that was locked to the newer version is restarted once; one that accepts only the newer version shows `Ready=False`, reason `NewestVersionOnly`.
+- Known limit: a `stdio` server whose pod or container restarts can stop answering requests until its proxy restarts too (`kubectl -n <namespace> rollout restart deployment/<server name>`): calls fail with `-32602` and `ToolsRead=False` shows at the next read.
+- Admins have a page for each person (`/people/<person ID>`): what they can use and which access rule allows it, their keys, agents, app connections, every limit of their budgets with its use in the current minute, day, week and month, and their offboarding record. No email address is in the page address: addresses in the console lead to the page, and an admin can find a person under Settings → Offboarding. Each opening is recorded in the audit store.
+- Admins have a page for each app (Settings → Apps, then a row): what is set up at the provider and in Ambit, the servers that use it and the people who connected it.
+- The error text of a provider of an app is shown without values of the app.
+- An offboarding record holds only the connections of that person.
+- An install where nothing changes is now quiet. The controller no longer rewrites the network policy of a `stdio` server on every pass, which restarted the pass several times a second and sent hundreds of requests a second to the Kubernetes API server. Objects that somebody changes or deletes by hand are still put back at once, now also the budget limits and the router settings. After an admin chooses a tool reader, the controller sees it within a minute.
+- Ambit's own senders (the guard, controller, console, `ambit-auth` and the Hydra front) try to send audit records to the collector for 60 seconds (waits 1, 2, 4, 8 seconds, then every 8 seconds) and keep up to 5,000 records and 16 MiB in memory. A clean stop tries again for up to 5 seconds, also while the collector is starting. Records a sender still cannot deliver are dropped and counted, as before.
+- Audit records are kept when one part of Ambit restarts, and when Ambit is upgraded; a crash can lose the last seconds. The audit collector now runs two pods (`evidence.collector.replicas`, default 2), with a PodDisruptionBudget, a 5-second preStop wait and 60 seconds to stop, so in a rolling restart one collector is ready while the other restarts. If the audit database is away at the moment a collector stops, the records that wait in that collector are lost. The same is true up to about 45 seconds after it came back, because a failed batch waits for its next try. The ClickHouse exporter keeps trying while ClickHouse is away and the queue has room, instead of dropping a batch after 5 minutes.
+- The alert `AmbitAuditCollectorDown` and the docs now say that the gateways drop records without counting them, and that Ambit's own components try again for a short time and then drop and count them.
+- A new warning alert `AmbitAuditQueueWaiting` fires when a collector pod's queue for ClickHouse has not been empty for 15 minutes. `AmbitAuditSenderRefused` sums the refusals of all collector pods by namespace, so a sender whose refusals alternate between the two pods still fires.
+- The audit collector's default memory limit is 512Mi for each of the two collector pods (up from 256Mi without the export), so a full 64 MiB queue of audit records can wait while ClickHouse is away. A limit you set in `evidence.collector.resources.limits.memory` is kept; with less than 512Mi a long outage of ClickHouse can lose records.
+- ClickHouse now removes audit record blocks that arrive twice, and the Usage, Sessions and Savings summary tables count them once. The collector sends synchronous inserts (`async_insert=0`), and the console sets the deduplication window on `otel_logs` and the five summary tables once the collector rollout with that configuration is done and the collector pods' termination grace period has passed. Tables with Replicated or Shared engines are left alone. Before a rollback to a release with the old collector, reset `non_replicated_deduplication_window` on the six tables (docs/upgrading.md). A duplicate that the collector mixes with other records is still stored twice; an external ClickHouse profile that forces asynchronous inserts can bring double records or lose a new block on 26.3.
+- The restart test suite now fails when a planned stop loses an audit record, when a killed container loses a record from more than 2 seconds before its end, when Ambit shows no audit-gap record for a kill (or one for a planned stop), and when a planned console stop loses one of the console's own records. It also stops ClickHouse for 12 minutes under load, runs a rollout of collector and ClickHouse together, and reports duplicates according to `ALLOW_DUPLICATES` (default 1).
+- **An MCP server from an image can have a temporary folder (`spec.temporaryFolder` on a `Server`).** A server that saves files, such as the reference memory server, no longer has to fail with a read-only file system. You set a size limit (`sizeMiB`, at most 1024) and, if you want, the path (`mountPath`, default `/tmp`); the rest of the file system stays read-only. Off by default, and servers without it do not restart. The files are lost when the server restarts, and Kubernetes stops and starts again a server that fills the folder.
+- Dex always gets the form content type from the Gateway.
+- With `oauth.enabled`, Hydra's anonymous usage reports to its maker, Ory, are now off (they were on from 0.6.0). Hydra still sends one start-up message for each start of a Hydra Pod. No chart value switches the reports on again. See [Upgrading](docs/upgrading.md#to-the-release-where-usage-and-crash-reports-to-makers-are-off-0100).
+- The bundled ClickHouse no longer sends crash reports and reports of logical errors to its maker (they were on from 0.1.0). No chart value switches them on again. See [Upgrading](docs/upgrading.md#to-the-release-where-usage-and-crash-reports-to-makers-are-off-0100).
+- Service accounts: `POST /api/admin/service-accounts` now keeps the `displayName` that is sent with an explicit `name`. Before, the account was stored with an empty display name.
+- Docs: the test directory in the models-per-team guide now sets `LDAP_DOMAIN` to `acme.test`, so its entries and the Dex connector match and the directory starts.
+- Docs: for a gateway call with a valid credential, Audit names the person, the key, the agent and the tool or model, but not the network address of the caller. The address is personal data in many countries, and behind a load balancer or proxy the gateway often sees only the address of that part. The stored record still holds the address the gateway saw as `client.address`; Audit shows the address in the invalid-key and refused-sign-in searches.
+- The console may write only its own part of a status: an admission policy limits its account to a Budget's alerts and a Server's approved tools, and refuses any other change of those statuses, conditions included.
+- New alert `AmbitControllerFailing` (warning) when every pass of the Ambit controller ends with an error for 15 minutes: changes of access rules, budgets and models may not be applied. A pass also ends with an error when only the status of one object could not be saved.
+- **A streamed answer without token counts is charged an estimate.** The estimate counts toward every spending limit. Usage and Audit show its token counts as not known, not as 0, and Usage says how many calls that is. A server or provider that sends no counts in a stream is charged the estimate on every streamed answer.
+- **The gateway sends `stream_options: {"include_usage": true}` for a streamed chat completion** and no longer forwards a client's other `stream_options`, so the token counts come once, at the end.
+- **Ambit answers `/v1/responses` requests directly; `background` is not supported** (the gateway sends `background: false`).
+- **A price change made in the console is written to the console's log** with the admin, the Model and the old and new prices.
+- A provider's `429` with a date in `Retry-After` is no longer shown as a Budget refusal.
+- While the counter store is away, a model call that a Budget limit applies to is answered at once (passed and not counted with `FailOpen`, refused with `FailClosed`) instead of after 10 to 20 seconds (#1268).
+- The rollback test now also measures audit records across the upgrade from the previous release under load (50 requests per second): it reports gateway, guard and console losses in rollback.json, requires 0 lost records and shows the upgrade audit as not measured for old reports.
+- **ToolHive 0.81.0** (operator, proxy runner, vMCP and CRDs) and the **ToolHive registry API v1.9.0**. The proxy of every image MCP server restarts once and open MCP sessions end; the `VirtualMCPServer` CRD gains the optional field `incomingAuth.scopeAuthorization`. Ambit now switches ToolHive's update check and anonymous usage metrics off by default; if you set `toolhive-operator.operator.env` yourself, include both entries. To switch them on again, set both entries there, `TOOLHIVE_SKIP_UPDATE_CHECK: "false"` and `TOOLHIVE_USAGE_METRICS_ENABLED: "true"`.
+- **Valkey 9.2.2-alpine** (it was 9.1.5-alpine), pinned by its digest. The bundled Valkey restarts once and loses the budget counts of the current minute and day; it contains the same security fixes as 9.1.5.
+- **ClickHouse 26.3.83.10** (it was 26.3.80.13), pinned by its digest: a newer patch on the 26.3 LTS line with upstream fixes. The bundled ClickHouse restarts once.
+- **agentgateway** stays at v1.8.1; there is no newer patch on the 1.8 line.
+- The CLI is built with the Helm library v4.3.3 (was v4.3.2), an upstream security release.
+- The first admin password is now stored only as a hash. `ambit install` and `ambit local up` show the password once and send only its hash to the cluster. An install from an earlier release keeps working: the console replaces the stored password with its hash at the upgrade. A lost password is replaced with the new command `ambit admin reset-password`; `ambit local password` now sets a new password and prints it, because the old one can no longer be read. Deleting the Secret `ambit-initial-admin` now removes the password from Dex, and a new password ends the open console sessions of the bootstrap admin. A value in the Secret that Dex cannot use (not a bcrypt hash, or a cost outside 10 to 16) no longer stops the console from starting, and removes the password until it is fixed.
+- The Ambit Proven report no longer calls a part "behind" when it is on the newest upstream version and only waits for an upstream security fix. It shows "Waiting on upstream" instead.
+- Patch releases cut from main after a minor release with a published Ambit Proven report no longer run the release proof; their notes link to that report. Signing, SBOM, provenance and scans still run on every release.
+- The website has a new structure: a shorter home, one page for each feature (agent control; models, tools and budgets; audit trail; sign-in and offboarding), pages for the stack, the comparison, security and status, a glossary with notes on technical terms, and an Ambit Proven overview at `/proven` that explains each check. The Ambit Proven reports stay at `/proven/v<version>`.
+
 ## 0.9.0 (2026-12-20)
 
 Ambit 0.9.0 is a minor release after 0.8.2 (0.8.3 was a security-only patch). Upgrade from 0.8.2 or 0.8.3 with `ambit upgrade`.

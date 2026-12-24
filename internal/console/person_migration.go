@@ -144,7 +144,12 @@ func (s *KeyService) legacyAllowed(ctx context.Context, email, person string) (b
 	case err != nil:
 		return false, err
 	}
-	return o.Kind == "" && o.Person == person && o.AdoptPerson == person && !o.Released && !o.Offboarded && o.Held == nil, nil
+	return adoptsLegacy(o, person), nil
+}
+
+// adoptsLegacy is legacyAllowed for a record that is already read, while the migration window is open.
+func adoptsLegacy(o Owner, person string) bool {
+	return person != "" && o.Kind == "" && o.Person == person && o.AdoptPerson == person && !o.Released && !o.Offboarded && o.Held == nil
 }
 
 // eventExists reports whether a History event with this action, email and detail prefix is already recorded.

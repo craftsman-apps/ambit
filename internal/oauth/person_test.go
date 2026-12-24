@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 )
@@ -25,6 +26,9 @@ func TestCallbackBindsThePersonAndPutsItIntoTheLoginContext(t *testing.T) {
 	}
 	if len(e.be.persons) != 1 || e.be.persons[0] != [3]string{"alice@acme.test", idpIss, "s1"} {
 		t.Fatalf("Person calls: %v", e.be.persons)
+	}
+	if !slices.Equal(e.be.personGroups[0], []string{"eng"}) { // the groups of the verified ID token
+		t.Fatalf("Person groups: %v", e.be.personGroups)
 	}
 	ctx := e.hydra.accepted["A"]["context"].(map[string]any)
 	if ctx["ambit_person"] != "p-alice" || ctx["idp_sub"] != nil {

@@ -66,7 +66,7 @@ The acceptance tests (`test/step*.sh`) share one kind cluster and replace the in
 at a time. If several people or agents use one machine, run each cluster step under a lock:
 
 ```sh
-lockf /tmp/ambit-kind.lock sh -c 'make image install && test/step5.sh'
+lockf -k /tmp/ambit-kind.lock sh -c 'make image install && test/step5.sh'
 ```
 
 Some tests call OpenRouter free models. They use the key in `~/.config/ambit/openrouter-api-key` and skip those

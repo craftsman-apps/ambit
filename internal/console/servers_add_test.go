@@ -161,9 +161,10 @@ func TestRequesterWithdrawsAWaitingRequest(t *testing.T) {
 	approver, admin := user(a, "user11@example.com", RoleApprover), user(a, "admin@ambit.local", RoleAdmin)
 	req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user01, RequestInput{ServerName: "everything", Image: echoDigest, Reason: "tests"}).Body.String())
 
-	// Not the requester: refused and recorded, whatever the role (an approver denies instead).
-	for _, ck := range []*http.Cookie{user02, approver, admin} {
-		if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/withdraw", ck, DecisionInput{}); r.Code != http.StatusForbidden {
+	// Not the requester: refused and recorded, whatever the role (an approver denies instead). A person who may not read the
+	// request gets the answer of a name that does not exist.
+	for ck, want := range map[*http.Cookie]int{user02: http.StatusNotFound, approver: http.StatusForbidden, admin: http.StatusForbidden} {
+		if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/withdraw", ck, DecisionInput{}); r.Code != want {
 			t.Fatalf("withdraw by another person: %d %s", r.Code, r.Body)
 		}
 		if got := sink.last(); got["ambit.app.action"] != "withdraw-refused" || got["ambit.app.refused_reason"] != "not the requester" {

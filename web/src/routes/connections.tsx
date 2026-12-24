@@ -1,6 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { sendJSON, useConnections, type ConnectionView } from "@/api";
 import { Button } from "@/components/ui/button";
+import { linkClass } from "@/components/detail";
+import { useIsAdmin } from "@/lib/overview-data";
 import { Shell, Status } from "@/components/shell";
 
 const state = (c: ConnectionView) =>
@@ -11,6 +14,7 @@ const state = (c: ConnectionView) =>
 // My connections (journeys U1, U4): the SaaS apps your agent uses with your own account.
 export function ConnectionsPage() {
   const q = useConnections();
+  const admin = useIsAdmin();
   const qc = useQueryClient();
   const params = new URLSearchParams(window.location.search);
   const disconnect = useMutation({
@@ -38,7 +42,10 @@ export function ConnectionsPage() {
             {q.data?.map((c) => (
               <tr key={c.name} className="border-b border-line-soft align-top" data-testid={`connection-${c.name}`}>
                 <td className="px-3 py-2.5"><span className="font-medium">{c.displayName}</span><span className="block font-mono text-small text-muted">{c.name}</span></td>
-                <td className="px-3 py-2.5 font-mono text-small">{c.servers.join(", ") || <span className="font-sans text-muted">No server yet</span>}</td>
+                <td className="px-3 py-2.5 font-mono text-small">{c.servers.length === 0 ? <span className="font-sans text-muted">No server yet</span>
+                  : !admin ? c.servers.join(", ")
+                  // The App page says who uses the app and which servers: admins only.
+                  : c.servers.map((name, i) => <span key={name}>{i > 0 && ", "}<Link to="/settings/apps/$name" params={{ name: c.name }} className={linkClass}>{name}</Link></span>)}</td>
                 <td className="px-3 py-2.5">{state(c)}{c.error && <span className="block text-small text-muted">{c.error}</span>}</td>
                 <td className="px-3 py-2.5 text-right">
                   {c.state !== "connected"

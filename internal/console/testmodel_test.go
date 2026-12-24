@@ -101,12 +101,21 @@ func TestSendTestCallRefusalsAndFailuresAreSaidInWords(t *testing.T) {
 		t.Errorf("a Model with a fallback must say so: %+v", res)
 	}
 	f.gw.chatStatus, f.gw.chatBody = 429, `{"error":{"message":"rpm limit of group eng"}}`
-	if res := f.sendTest(t, "gpt", "user01@acme.com"); res.Outcome != "refused" || res.Text != "Refused: a limit is reached: rpm limit of group eng." {
+	if res := f.sendTest(t, "gpt", "user01@acme.com"); res.Outcome != "refused" || res.Text != "Refused: a limit is reached. Try again later, or ask an admin." {
 		t.Errorf("%+v", res)
 	}
+	admin := func() TestResult {
+		return decodeResult(t, f.call(t, "POST", "/api/test/model/gpt/call", f.cookie("user01@acme.com", RoleAdmin), map[string]any{}))
+	}
+	if res := admin(); res.Text != "Refused: a limit is reached: rpm limit of group eng." {
+		t.Errorf("admin: %+v", res)
+	}
 	f.gw.chatStatus, f.gw.chatBody = 502, `{"error":"provider said no\nsecond line"}`
-	if res := f.sendTest(t, "gpt", "user01@acme.com"); res.Outcome != "failed" || res.Text != "The provider failed (502): provider said no." {
+	if res := f.sendTest(t, "gpt", "user01@acme.com"); res.Outcome != "failed" || res.Text != "The provider failed (502). Try again later, or ask an admin." {
 		t.Errorf("%+v", res)
+	}
+	if res := admin(); res.Text != "The provider failed (502): provider said no." {
+		t.Errorf("admin: %+v", res)
 	}
 	if f.liveKeys(t) != 0 {
 		t.Error("a test key is still there")

@@ -219,7 +219,9 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	tok, err := a.oauth.Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(tx.Verifier))
 	if err != nil {
-		fail("idp-exchange", "code exchange", err)
+		// The library puts the provider's answer into its error, and the answer may repeat what it got.
+		said := redact(err.Error(), r.URL.Query().Get("code"), tx.Verifier)
+		fail("idp-exchange", "code exchange", errors.New(redactClient(said, a.oauth.ClientID, a.oauth.ClientSecret)))
 		return
 	}
 	raw, _ := tok.Extra("id_token").(string)

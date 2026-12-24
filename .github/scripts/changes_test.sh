@@ -16,6 +16,8 @@ ALL="build scan cli_unit interop snapshot cli_kind quickstart e2e"
 # PR #149: site pages, Markdown and .gitignore.
 check "PR 149 (site and docs)" "" .gitignore CHANGELOG.md changelog/unreleased/some-branch.md changelog/unreleased/README.md docs/maintainers/release-checklist.md docs/upgrading.md \
   site/package.json site/scripts/changelog-page.mjs site/scripts/changelog-page.test.mjs site/sidebars.ts
+# The answers file that bestpractices.dev reads is data for a web site, not for any job.
+check "bestpractices.json and its docs" "" .bestpractices.json SECURITY.md docs/maintainers/openssf-best-practices.md
 check "PR 146 (Go and a step script)" "$ALL" CHANGELOG.md internal/controller/activation.go \
   internal/controller/activation_envtest_test.go test/stepkeys.sh
 check "PR 144 (Go test only)" "$ALL" CHANGELOG.md internal/console/leader_test.go

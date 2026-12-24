@@ -57,4 +57,35 @@ for v in status0:"keeps the exit status" shallow:"full history" mAlways:"a faile
   grep -q "$msg" "$tmp/err" || { echo "FAIL: $f: '$msg' is not named"; cat "$tmp/err"; exit 1; }
   echo "ok   $f is refused"
 done
+# The artifact upload refuses some characters in file names: the step after restarts.sh must fail on such a name.
+python3 -I - .github/workflows/release-proof.yml "$tmp/names.sh" <<'PY'
+import sys, textwrap
+t = open(sys.argv[1]).read()
+name = "      - name: The restarts verdict and the result file names\n"
+if name not in t: sys.exit("FAIL: the step that checks the result file names is missing")
+a = t.index(name)
+if not t.index("        run: test/restarts.sh\n") < a < t.index('      - name: "Cluster 1: diagnostics"'):
+    sys.exit("FAIL: the file name check must come right after test/restarts.sh")
+b = t.index("        run: |\n", a) + len("        run: |\n")
+open(sys.argv[2], "w").write(textwrap.dedent(t[b:t.index("      - name:", b)]))
+PY
+mkdir -p "$tmp/run/ambit-proven/suites/raw"; : > "$tmp/run/ambit-proven/suites/raw/hashes-clickhouse-12m.txt"
+(cd "$tmp/run" && bash -e "$tmp/names.sh") >/dev/null || { echo "FAIL: the name check refused valid names"; exit 1; }
+: > "$tmp/run/ambit-proven/suites/raw/hashes-clickhouse:12m.txt"
+if (cd "$tmp/run" && bash -e "$tmp/names.sh") >"$tmp/err"; then echo "FAIL: the name check must fail on a colon"; exit 1; fi
+grep -q 'hashes-clickhouse:12m.txt' "$tmp/err" || { echo "FAIL: the bad file is not named"; cat "$tmp/err"; exit 1; }
+echo "ok   a result file name that the artifact refuses fails right after the restarts suite"
+# The restarts step is green when the suite wrote its verdict: a failed verdict must show as an error line there.
+rm "$tmp/run/ambit-proven/suites/raw/hashes-clickhouse:12m.txt"
+verdict() { (cd "$tmp/run" && bash -e "$tmp/names.sh") || { echo "FAIL: the verdict '$1' must not stop the job"; exit 1; }; }
+printf '{"pass": false, "reason": "gateway: audit record missing\\nsecond line"}\n' > "$tmp/run/ambit-proven/suites/restarts.json"
+verdict false > "$tmp/err"
+grep -qx '::error::restarts pass=false: gateway: audit record missing second line' "$tmp/err" || { echo "FAIL: pass=false is not an error line with the reason"; cat "$tmp/err"; exit 1; }
+printf '{"pass": true}\n' > "$tmp/run/ambit-proven/suites/restarts.json"
+verdict true > "$tmp/err"
+if grep -q '::error' "$tmp/err"; then echo "FAIL: pass=true printed an error"; cat "$tmp/err"; exit 1; fi
+rm "$tmp/run/ambit-proven/suites/restarts.json"
+verdict absent > "$tmp/err"
+grep -q '^::error::restarts wrote no verdict' "$tmp/err" || { echo "FAIL: a missing verdict is not an error line"; cat "$tmp/err"; exit 1; }
+echo "ok   a failed or missing restarts verdict is an error line, and the job goes on"
 echo "PASS proof-workflow_test"

@@ -50,6 +50,7 @@ Never use `--admin`, never push to `main`, and never create tags: those rules do
 | "CI green on a head that contains the current `main`" | The queue's own run is that proof. |
 
 The kind cluster lock (`/tmp/ambit-kind.lock`) is for local clusters and does not change.
+Always pass `-k` to `lockf` (`lockf -k ...`): without it, `lockf` removes the lock file when its command ends, so a second job can start next to a running one; a kind cluster holds `/tmp/ambit-heavy.lock` from its creation to its deletion.
 
 ## What runs where
 
@@ -57,8 +58,8 @@ The kind cluster lock (`/tmp/ambit-kind.lock`) is for local clusters and does no
 |---|---|---|
 | Draft pull request | The quick checks: `changes`, `build`, `image`, `cli-unit` on three systems, the `cli-*` jobs the path filter asks for. No quickstart, no e2e. | about 10 minutes: the slowest job is `cli-snapshot` (9 minutes), then `build` (5) and `image` (4) |
 | Pull request that is ready | The same, plus `quickstart` when the path filter asks for it. **No e2e** once the queue is on. | about 10 minutes, the same jobs plus `quickstart` (2 minutes) |
-| Merge queue (event `merge_group`) | Everything the path filter asks for: the quick checks, `quickstart`, and the full e2e (`e2e (a)` to `e2e (capture)`, every part of the matrix in `.github/scripts/e2e-parts.sh`). | about 21 minutes: `image` (4) and then the slowest e2e part (17) |
-| A manual run (event `workflow_dispatch`) | Everything, for any branch, whatever files changed; with `-f parts=...` only the e2e parts you name. | about 21 minutes, as in the queue |
+| Merge queue (event `merge_group`) | Everything the path filter asks for: the quick checks, `quickstart`, and the full e2e (`e2e (a)` to `e2e (capture)`, every part of the matrix in `.github/scripts/e2e-parts.sh`). | about 31 minutes for the full run (31 jobs) when no other queue run is active: median of the full runs since 2026-12-19 |
+| A manual run (event `workflow_dispatch`) | Everything, for any branch, whatever files changed; with `-f parts=...` only the e2e parts you name. | about 31 minutes, as in the queue |
 
 The rule that keeps `main` safe: the one required check is `merge-gate`. On a queue branch it fails when e2e was skipped
 although the path filter says the change needs it. On a pull request it accepts "e2e not run here" only when the
@@ -84,6 +85,14 @@ check these four things in the repository rules: (1) the merge queue is required
 required check; (3) nobody can bypass the rules, administrators included; (4) a trusted person reviews changes to
 `.github/` (for example with a CODEOWNERS entry), because the queue runs the workflow and `merge-gate.sh` from the
 candidate commit itself, so a change to them is judged by the version it brings.
+
+## Site preview on a pull request
+
+A pull request that changes `docs/`, `site/`, `README.md` or a workflow file always builds and checks the site
+(`site` workflow), but it gets no Vercel preview by default: each preview is billed. To get one, add the label
+`site-preview` to the pull request. Adding the label starts the build and the preview; every later push to the pull
+request deploys the preview again while the label stays. The preview URL appears as a comment on the pull request.
+Pull requests from forks never get a preview, because the deploy uses secrets. Adding any other label runs nothing.
 
 ## How long an e2e part takes
 
@@ -142,6 +151,10 @@ cli-*) run as usual. A manual run is not the required check for merging; it is f
 
 Use `hack/wait-pr.sh` for every wait on a pull request. Do not write your own loop that checks `state != OPEN`: it
 misses a pull request that leaves the queue or becomes unmergeable, and then it waits for ever.
+
+With `--checks`, green needs `merge-gate` with the result success. While `merge-gate` is not there or not finished, the
+script keeps waiting. A cancelled `cli-unit macos, first try` is accepted when the second try and `cli-unit (macos-latest)`
+of the same run are green (no macOS runner was free for the first one).
 
 ```
 hack/wait-pr.sh <number>                 # after `gh pr merge --auto`: wait for the merge
@@ -253,7 +266,7 @@ e2e parts this change touches: g1 g2 g3
 It runs every check even after one failed, and exits with 1 when a check failed (a SKIP is not a pass). The last 40 lines of a
 failed check are printed when it fails, and the file with its whole output is named. `make precheck PRECHECK_ARGS=--plan` lists the checks and runs nothing;
 `PRECHECK_ARGS="--base origin/release"` compares with another base. When several people share one computer, run it under
-the lock you use for other heavy steps (`lockf /tmp/ambit-heavy.lock make precheck`). Its test is `hack/precheck_test.sh`
+the lock you use for other heavy steps (`lockf -k /tmp/ambit-heavy.lock make precheck`). Its test is `hack/precheck_test.sh`
 (part of `make ci-scripts-test`).
 
 Without `make precheck`: run `make test-go` for Go changes, `make lint` for the chart, and `make ci-scripts-test` for changes
@@ -320,10 +333,10 @@ Only the owner changes the repository rules. The recommended values:
 | Required status check | `merge-gate` (only this one) | It covers every job, quickstart and e2e included, and every leg of the matrix jobs (`cli-unit`, `e2e`). The gate reads the parts from `.github/scripts/e2e-parts.sh`, so a new part is required at once. Do not require `e2e (a)` to `e2e (g)` by name. |
 | Branch rule "Require branches to be up to date before merging" | Off | The queue builds on the current `main` itself. With the rule on, every merge of another pull request would mark the others out of date. |
 | Merge method | Merge commit | The merge rule for this repository. |
-| Maximum pull requests to build | 3 | Up to three queue branches are tested at the same time; each one includes the ones ahead of it. |
+| Maximum pull requests to build | 2 | Up to two queue branches are tested at the same time; each one includes the ones ahead of it. |
 | Maximum pull requests to merge | 5 | Up to five pull requests can be merged by one run. One e2e run takes about 50 minutes of Actions time, so grouping saves minutes. |
 | Minimum pull requests to merge | 1 | A single pull request does not wait for others. (The setting "wait time to meet the minimum" then does nothing.) |
-| Status check timeout | 120 minutes | The e2e parts take 15 to 20 minutes when a runner is free. The runner pool is shared, and jobs have waited more than an hour for a runner. |
+| Status check timeout | 240 minutes | The e2e parts take 15 to 20 minutes when a runner is free. The runner pool is shared, and jobs have waited more than an hour for a runner. |
 | Required checks of a group | Every entry must pass (the default) | The combined commit of every entry is tested; a group that fails is split and its pull requests are tested again without the failing one. |
 
 If the owner prefers to keep the six checks that are required today (`build`, `cli-unit (ubuntu-latest)`,

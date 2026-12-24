@@ -84,11 +84,11 @@ cmdhas "the data file of a Go test: that package" go-test "./internal/presets" d
 want "docs only: no check" "" docs/guide.md README.md changelog/unreleased/x.md
 want "a CI script: mode, syntax, pipeline text, script tests, attack registry" "script-modes script-syntax pipe-patterns ci-scripts-test attack-registry" .github/scripts/merge-gate.sh
 want "a script under test/: script tests and attack registry" "ci-scripts-test attack-registry" test/oauth/helper.py
-want "a chart file: script tests, versions, render, chart rules, alert rules, collector tests, the checks package" "ci-scripts-test attack-registry versions-test helm-render chart-rules alert-rules collector-session collector-export go-vet go-test go-dependents" charts/ambit/values.yaml
+want "a chart file: script tests, versions, render, chart rules, alert rules, collector tests, the checks package" "ci-scripts-test attack-registry versions-test helm-render chart-rules alert-rules collector-session collector-export collector-dedup go-vet go-test go-dependents" charts/ambit/values.yaml
 cmdhas "a chart file: the Go tests that read the chart" go-test "./internal/cli/checks" charts/ambit/values.yaml
 cmdhas "alert rules need Docker and skip without it (exit 77)" alert-rules "docker info" test/alerts/tests.yaml
-want "a collector config: the two collector tests, each with its own Docker check" "ci-scripts-test attack-registry versions-test helm-render chart-rules collector-session collector-export go-vet go-test go-dependents" charts/ambit/files/otel-collector.yaml
-want "values-kind.yaml feeds the alert and the collector tests" "ci-scripts-test attack-registry versions-test helm-render chart-rules alert-rules collector-session collector-export go-vet go-test go-dependents" charts/ambit/values-kind.yaml
+want "a collector config: the three collector tests, each with its own Docker check" "ci-scripts-test attack-registry versions-test helm-render chart-rules collector-session collector-export collector-dedup go-vet go-test go-dependents" charts/ambit/files/otel-collector.yaml
+want "values-kind.yaml feeds the alert and the collector tests" "ci-scripts-test attack-registry versions-test helm-render chart-rules alert-rules collector-session collector-export collector-dedup go-vet go-test go-dependents" charts/ambit/values-kind.yaml
 cmdhas "the collector session test also runs with OTELCOL (no Docker)" collector-session 'OTELCOL' charts/ambit/files/otel-collector.yaml
 cmdhas "the collector export test needs Docker" collector-export 'docker info' charts/ambit/files/otel-collector.yaml
 want "a version script: versions test" "versions-test" hack/versions.py

@@ -51,6 +51,7 @@ type fakeCH struct {
 	compress   [][]driver.Value // rows of evidenceCompressionSQL: the first (day's) query gets them all
 	guard      [][]driver.Value // rows of evidenceGuardRecordsSQL, the same way
 	injection  [][]driver.Value // rows of evidenceInjectionSQL, the same way
+	gaps       [][]driver.Value // rows of auditGapsSQL
 	subjects   []string
 	queries    []string
 	snapshots  [][]driver.Value   // access snapshots: time, rules version, hash, mode, body (oldest first)
@@ -192,6 +193,8 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		f.guard = nil
 		f.mu.Unlock()
 		return &fakeRows{ctx: ctx, f: f, cols: len(guardRecordsHeader), n: len(rows), row: func(i int) []driver.Value { return rows[i] }}, nil
+	case q == auditGapsSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: 4, n: len(f.gaps), row: func(i int) []driver.Value { return f.gaps[i] }}, nil
 	case q == evidenceInjectionSQL:
 		f.mu.Lock()
 		rows := f.injection
@@ -613,7 +616,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 			t.Errorf("%s: manifest %d rows %s; file %d rows %x (%v)", f.Name, f.Rows, f.SHA256, len(recs)-1, sum, err)
 		}
 	}
-	if strings.Join(names, " ") != "calls.csv daily-counts.csv app-requests.csv compression.csv guard-records.csv injection.csv refusals.csv" {
+	if strings.Join(names, " ") != "calls.csv daily-counts.csv app-requests.csv compression.csv guard-records.csv injection.csv audit-gaps.csv refusals.csv" {
 		t.Errorf("files %v", names)
 	}
 	calls, _ := csv.NewReader(bytes.NewReader(files["calls.csv"])).ReadAll()

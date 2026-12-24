@@ -127,7 +127,10 @@ export function modelProblems(v: ModelForm): Problem[] {
   return ps;
 }
 
-export type ServerForm = { displayName: string; image: string; url: string; remote: boolean; transport: string; reason: string };
+export type ServerForm = { displayName: string; image: string; url: string; remote: boolean; transport: string; reason: string; folder?: { sizeMiB: string; mountPath: string } };
+// The API's rules for Server.spec.temporaryFolder.mountPath, repeated so the mistake shows next to the field.
+const systemFolderRE = /^\/(bin|boot|dev|etc|lib|lib32|lib64|libx32|proc|run|sbin|sys|usr)(\/|$)|^\/var$|^\/var\/run(\/|$)/;
+const folderPathOK = (p: string) => p.length <= 256 && /^(\/[A-Za-z0-9._-]+)+$/.test(p) && !p.split("/").some((s) => s === "." || s === "..") && !systemFolderRE.test(p);
 const digestRE = /^[^@\s]+@sha256:[a-f0-9]{64}$/;
 
 export function serverProblems(v: ServerForm): Problem[] {
@@ -143,6 +146,11 @@ export function serverProblems(v: ServerForm): Problem[] {
     if (url === "") ps.push(required("url", "Server URL", "Give the server's URL, like https://mcp.example.com/mcp."));
     else if (!baseURLRE.test(url)) ps.push(invalid("url", "Server URL", "The URL must look like https://host/path, without a query string or a fragment (#)."));
     else if (url.startsWith("http://") && !/^http:\/\/([^/:]+\.svc(\.cluster\.local)?|localhost|[^/:]+\.localhost)(:\d+)?(\/|$)/.test(url)) ps.push(invalid("url", "Server URL", "Use https for a server outside the cluster. Plain http is only for services inside the cluster (*.svc)."));
+  }
+  if (v.folder) {
+    const size = Number(v.folder.sizeMiB);
+    if (!/^\d+$/.test(v.folder.sizeMiB.trim()) || size < 1 || size > 1024) ps.push(invalid("sizeMiB", "Size limit", "Give the size limit in MiB, a whole number from 1 to 1024."));
+    if (!folderPathOK(v.folder.mountPath)) ps.push(invalid("mountPath", "Path", "Give a path like /tmp or /data, of letters, digits, dots, dashes and underscores. It cannot be /, /var, a system folder such as /etc or /usr, or a folder inside one."));
   }
   if (v.reason.length > 2000) ps.push(invalid("reason", "Reason", `The reason is too long: at most 2000 characters (you typed ${v.reason.length}).`));
   return ps;

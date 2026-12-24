@@ -64,15 +64,31 @@ def parse_time(s):
     if not isinstance(s, str) or not s:
         return None
     t = s.strip()
+    # Python before 3.11 accepts at most 6 fractional digits in fromisoformat; ClickHouse prints 9.
+    t = re.sub(r"(\.\d{6})\d+", r"\1", t)
     if t.endswith("Z"):
         t = t[:-1] + "+00:00"
     try:
         d = datetime.datetime.fromisoformat(t)
     except ValueError:
+        d = None
+    if d is None:
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+            try:
+                d = datetime.datetime.strptime(t, fmt)
+                break
+            except ValueError:
+                pass
+    if d is None:
         return None
     if d.tzinfo is None:
         d = d.replace(tzinfo=datetime.timezone.utc)
     return d
+
+
+def parse_ch_time(s):
+    """A time as ClickHouse prints it (with a space, UTC) or RFC 3339, as an aware datetime; None when unreadable."""
+    return parse_time(s)
 
 
 def run_text(cmd, timeout=20):
@@ -661,14 +677,23 @@ def cmd_stress(args):
 # --------------------------------------------------------------------------------------------------------------------
 # Restarts under load.
 
-CONSOLE_SHUTDOWN_NOTE = (
-    "Console audit record loss during a console stop is NOT MEASURED by this suite: its load sends gateway model "
-    "and MCP calls only, tagged with a run-ID session header. The known behaviour of issue #394 is separate: the "
-    "console writes its own audit records (MCP app request and approval records, console test presses), waits up to "
-    "10 s for running requests when it stops, then closes its recorder, and a record queued after that is dropped, "
-    "counted in ambit_console_audit_send_failures_total{reason=\"closed\"} and alerted by "
-    "AmbitConsoleAuditSendFailed. The console stop's lost records here count gateway call records only; the console "
-    "does not write or hold them."
+CONSOLE_SHUTDOWN_NOTE_MEASURED = (
+    "Console audit record loss is MEASURED during a planned console stop: a small load of unauthenticated "
+    "console API requests (GET /api/keys, one every CONSOLE_INTERVAL seconds) writes one refusal record each "
+    "(ambit.kind='refusal', area console-api, reason not-signed-in); the suite compares the requests the console "
+    "answered (401) with the refusal records stored and counts any difference as lost console audit records. Known "
+    "behaviour of issue #394 is visible here: the console writes its own audit records (MCP app request and approval "
+    "records, console test presses, refusal records), waits up to 10 s for running requests when it stops, then "
+    "closes its recorder, and a record queued after that is dropped, counted in "
+    "ambit_console_audit_send_failures_total{reason=\"closed\"} and alerted by AmbitConsoleAuditSendFailed. A record "
+    "of a request that still runs after the 10 s shutdown limit can therefore be lost; the suite reports it and "
+    "does not hide it. The console stop's lost_records still count gateway call records only; console records are "
+    "reported separately."
+)
+
+CONSOLE_SHUTDOWN_NOTE_NOT_MEASURED = (
+    "Console audit record loss is NOT MEASURED in this report: its inputs carry no console load or console record "
+    "counts (an older report, or a run without a console stop). " + CONSOLE_SHUTDOWN_NOTE_MEASURED
 )
 
 
@@ -708,9 +733,154 @@ def parse_counts_row(cols):
     }
 
 
+KILL_WINDOW_SECONDS = 2.0
+GAP_BEFORE_SECONDS = 3.0  # where the console starts an audit-gap record, before the end (internal/console, gapBefore)
+GAP_AFTER_SECONDS = 3.0  # how long after a restarted collector's start its record lasts (internal/console, gapAfter)
+KILL_END_TOLERANCE_SECONDS = 1.0
+GAP_RANGE_TOLERANCE_SECONDS = 1.0
+RESTARTS_GAP_PART = {"gateway": "gateway", "guard": "guard", "collector": "collector",
+                     "controller": "controller", "auth": "auth"}
+
+
+def report_is_current(meta):
+    """True for the current report format (settings.format_version 2); old reports did not record it."""
+    settings = meta.get("settings") if isinstance(meta, dict) else None
+    v = settings.get("format_version") if isinstance(settings, dict) else None
+    return v == 2 or str(v) == "2"
+
+
+def parse_optional_int(v):
+    if v is None:
+        return None
+    t = str(v).strip()
+    if not t:
+        return None
+    try:
+        return int(t)
+    except ValueError:
+        return None
+
+
+def parse_optional_float(v):
+    if v is None:
+        return None
+    t = str(v).strip()
+    if not t:
+        return None
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def parse_allow_duplicates(value):
+    """None when ALLOW_DUPLICATES was not recorded (an old report), True for 1, False for 0."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    s = str(value).strip().lower()
+    if s in ("1", "true", "yes"):
+        return True
+    if s in ("0", "false", "no"):
+        return False
+    raise SystemExit(f"restarts: ALLOW_DUPLICATES must be 0 or 1, got {value!r}")
+
+
+def parse_dispatch_time(token):
+    t = parse_time(token)
+    if t is not None:
+        return t
+    try:
+        return datetime.datetime.fromtimestamp(float(token), tz=datetime.timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def read_gaps_file(path):
+    """The per-window audit-gap query results written by test/restarts.sh: wid ok, wid gap ... or wid error ..."""
+    out = {}
+    for cols in read_tsv(path):
+        wid = cols[0] if cols else ""
+        st = out.setdefault(wid, {"ok": False, "error": "no result", "gaps": []})
+        if len(cols) >= 2 and cols[1] == "ok":
+            st.update({"ok": True, "error": "", "gaps": []})
+        elif len(cols) >= 2 and cols[1] == "error":
+            st.update({"ok": False, "error": " ".join(cols[2:]) or "the query failed", "gaps": []})
+        elif len(cols) >= 8 and cols[1] == "gap":
+            st["gaps"].append({"id": cols[2], "part": cols[3], "reason": cols[4], "from": cols[5],
+                               "to": cols[6], "timestamp": cols[7]})
+        else:
+            st.update({"ok": False, "error": f"unexpected line {cols!r}", "gaps": []})
+    return out
+
+
+def read_matched_file(path):
+    """The per-window distinct hashes found in ClickHouse: wid ok, wid hash H or wid error ..."""
+    out = {}
+    for cols in read_tsv(path):
+        wid = cols[0] if cols else ""
+        st = out.setdefault(wid, {"ok": False, "error": "no result", "hashes": set()})
+        if len(cols) >= 2 and cols[1] == "ok":
+            st.update({"ok": True, "error": "", "hashes": set()})
+        elif len(cols) >= 2 and cols[1] == "error":
+            st.update({"ok": False, "error": " ".join(cols[2:]) or "the query failed", "hashes": set()})
+        elif len(cols) >= 3 and cols[1] == "hash" and re.fullmatch(r"[0-9a-f]{16}", cols[2]):
+            st["hashes"].add(cols[2])
+        else:
+            st.update({"ok": False, "error": f"unexpected matched-hash line {cols!r}", "hashes": set()})
+    return out
+
+
+def read_console_file(path):
+    """The per-window console refusal counts: wid ok records suppressed or wid error ..."""
+    out = {}
+    for cols in read_tsv(path):
+        wid = cols[0] if cols else ""
+        if len(cols) >= 4 and cols[1] == "ok" and cols[2].isdigit() and cols[3].isdigit():
+            out[wid] = {"ok": True, "error": "", "records": int(cols[2]), "suppressed": int(cols[3])}
+        elif len(cols) >= 2 and cols[1] == "error":
+            out[wid] = {"ok": False, "error": " ".join(cols[2:]) or "the query failed", "records": None, "suppressed": None}
+        else:
+            out[wid] = {"ok": False, "error": f"unexpected console line {cols!r}", "records": None, "suppressed": None}
+    return out
+
+
+def whole_seconds(t):
+    """Seconds since the epoch at the whole-second resolution of an audit-gap record (its from/to are truncated to seconds)."""
+    return int(t.replace(microsecond=0).timestamp())
+
+
+def read_settle_file(path):
+    """The seconds each window needed to settle, written by ap9_wait_records: wid seconds confirmed."""
+    return {cols[0]: int(cols[1]) for cols in read_tsv(path) if len(cols) >= 2 and cols[1].isdigit()}
+
+
+def split_gaps_before_suite(gap_status, quiet_started):
+    """Takes the audit-gap records that ended before the quiet time started out of gap_status and returns them: they
+    are from before this suite (the stress suite before can leave the gateway being killed). Record times have whole
+    seconds, so a record that ends in the same second counts as during the suite."""
+    first = parse_time(quiet_started) if quiet_started else None
+    before = {}
+    if first is None:
+        return []
+    for st in gap_status.values():
+        kept = []
+        for g in st["gaps"]:
+            to_dt = parse_time(g.get("to"))
+            if to_dt is not None and whole_seconds(to_dt) < whole_seconds(first):
+                before[g.get("id")] = {k: g.get(k) for k in ("id", "part", "reason", "from", "to")}
+            else:
+                kept.append(g)
+        st["gaps"] = kept
+    return sorted(before.values(), key=lambda g: (g["from"] or "", g["id"] or ""))
+
+
 def cmd_restarts(args):
     with open(args.meta, encoding="utf-8") as f:
         meta = json.load(f)
+    current_format = report_is_current(meta)
+    allow_duplicates = parse_allow_duplicates((meta.get("settings") or {}).get("allow_duplicates"))
     manifest_dir = os.path.dirname(os.path.abspath(args.manifest))
     windows = {}
     order = []
@@ -722,6 +892,13 @@ def cmd_restarts(args):
         win_start = cols[8] if len(cols) > 8 else ""
         win_end = cols[9] if len(cols) > 9 else ""
         error = cols[10] if len(cols) > 10 else ""
+        container_ended = cols[11] if len(cols) > 11 else ""
+        away_raw = cols[12] if len(cols) > 12 else ""
+        console_sent_raw = cols[13] if len(cols) > 13 else ""
+        console_answered_raw = cols[14] if len(cols) > 14 else ""
+        console_before_raw = cols[15] if len(cols) > 15 else ""
+        console_after_raw = cols[16] if len(cols) > 16 else ""
+        container_ready = cols[17] if len(cols) > 17 else ""
         if wid not in windows:
             windows[wid] = {
                 "id": wid,
@@ -736,6 +913,13 @@ def cmd_restarts(args):
                 "error": error or None,
                 "stop_started": stop_started or None,
                 "ready_after_seconds": round(float(ready_after), 2) if ready_after not in ("", None) else None,
+                "container_ended": container_ended or None,
+                "container_ready": container_ready or None,
+                "away_seconds": parse_optional_float(away_raw),
+                "console_actions_sent": parse_optional_int(console_sent_raw),
+                "console_actions_answered": parse_optional_int(console_answered_raw),
+                "console_actions_before_answered": parse_optional_int(console_before_raw),
+                "console_actions_after_answered": parse_optional_int(console_after_raw),
                 "phases": {},
                 "calls_sent": 0,
                 "calls_skipped": 0,
@@ -744,6 +928,12 @@ def cmd_restarts(args):
                 "statuses": {},
                 "by_path": {},
                 "dispatched_hashes": set(),
+                "dispatch_times": {},
+                "results": {},
+                "dispatch_time_missing": 0,
+                "dispatch_time_errors": [],
+                "result_missing": 0,
+                "result_errors": [],
                 "hash_lines": 0,
                 "hash_errors": [],
                 "load_errors": [],
@@ -787,7 +977,9 @@ def cmd_restarts(args):
         bp["errors"] += int(st.get("errors", 0))
         for k, v in (st.get("statuses") or {}).items():
             bp["statuses"][str(k)] = bp["statuses"].get(str(k), 0) + int(v)
-        # The hashes of the measured requests actually dispatched (written by the load tool, one 16 hex hash per line).
+        # The sessions file: one measured request per line, written by the load tool as hash, dispatch time (RFC 3339
+        # UTC with milliseconds) and HTTP status (0 when no HTTP answer arrived), tab-separated. Old files have the
+        # hash only (or hash and time); those measurements are reported as not measured for old reports.
         hash_path = re.sub(r"\.json$", ".hashes", stats_path) if stats_path.endswith(".json") else stats_path + ".hashes"
         try:
             with open(hash_path, encoding="utf-8") as hf:
@@ -796,7 +988,9 @@ def cmd_restarts(args):
             msg = f"{phase} {path}: session hashes file missing: {e}"
             w["hash_errors"].append(msg)
             continue
-        for h in lines:
+        for line in lines:
+            parts = line.split()
+            h = parts[0]
             if not re.fullmatch(r"[0-9a-f]{16}", h):
                 w["hash_errors"].append(f"{phase} {path}: invalid session hash {h!r}")
                 continue
@@ -805,6 +999,23 @@ def cmd_restarts(args):
                 w["hash_errors"].append(f"{phase} {path}: session hash {h} appears more than once")
                 continue
             w["dispatched_hashes"].add(h)
+            if len(parts) >= 2:
+                dt = parse_dispatch_time(parts[1])
+                if dt is None:
+                    w["dispatch_time_errors"].append(f"{phase} {path}: invalid dispatch time {parts[1]!r} for hash {h}")
+                    w["dispatch_time_missing"] += 1
+                else:
+                    w["dispatch_times"][h] = dt
+            else:
+                w["dispatch_time_missing"] += 1
+            if len(parts) >= 3:
+                try:
+                    w["results"][h] = int(parts[2])
+                except ValueError:
+                    w["result_errors"].append(f"{phase} {path}: invalid request result {parts[2]!r} for hash {h}")
+                    w["result_missing"] += 1
+            else:
+                w["result_missing"] += 1
     counts = {}
     for cols in read_tsv(args.counts):
         if len(cols) < 11:
@@ -817,14 +1028,65 @@ def cmd_restarts(args):
         for cols in read_tsv(args.hashes):
             if len(cols) >= 2:
                 hashes[cols[0]] = cols[1]
+    gap_status = read_gaps_file(args.gaps) if args.gaps and os.path.exists(args.gaps) else {}
+    matched_status = read_matched_file(args.matched) if args.matched and os.path.exists(args.matched) else {}
+    console_status = read_console_file(args.console) if args.console and os.path.exists(args.console) else {}
+    settle = read_settle_file(args.settle) if args.settle and os.path.exists(args.settle) else {}
+    quiet_started = next((windows[w]["window_started"] for w in order if windows[w]["kind"] == "quiet"), "")
+    gaps_before = split_gaps_before_suite(gap_status, quiet_started)
+    for g in gaps_before:
+        print(f"audit-gap record from before the suite (information): {g['part']}/{g['reason']} from {g['from']} "
+              f"to {g['to']} ({g['id']})")
 
     out_windows = []
     totals = {"calls_sent": 0, "calls_skipped": 0, "completed": 0, "errors": 0, "statuses": {},
               "records_stored": 0, "records_distinct": 0, "missing_records": 0, "duplicate_records": 0,
               "duplicate_hashes": 0, "lost_records": 0, "extra_records": 0,
+              "not_connected_requests": 0, "not_connected_without_record": 0,
+              "unanswered_requests": 0, "unanswered_without_record": 0,
+              "planned_lost_records": 0, "audit_gap_records": 0, "store_away_gap_records": 0,
+              "console_actions_answered": 0, "console_records_stored": 0, "console_records_lost": 0,
               "unrelated_session_rows": 0, "unconfirmed_windows": []}
     quiet = None
     problems = []
+    console_measured_any = False
+    if current_format and allow_duplicates is None:
+        problems.append("ALLOW_DUPLICATES was not recorded in settings")
+    # Audit-gap records are queried over a wider window, so a record can be listed at later stops too. A record
+    # belongs to one stop only: the latest-started stop that listed it and began at or before the record's from time
+    # (1 s tolerance for whole-second record times). A record that belongs to no stop still fails the run.
+    stop_starts = []
+    for wid in order:
+        w = windows[wid]
+        if w["kind"] == "quiet":
+            continue
+        ws_dt = parse_time(w["window_started"]) if w["window_started"] else None
+        stop_starts.append((wid, ws_dt))
+    gap_occurrences = {}
+    for wid, st in gap_status.items():
+        if not st or not st["ok"]:
+            continue
+        for g in st["gaps"]:
+            gid = g.get("id")
+            info = gap_occurrences.setdefault(gid, {"record": g, "wids": []})
+            if wid not in info["wids"]:
+                info["wids"].append(wid)
+    gap_owner = {}
+    for gid, info in gap_occurrences.items():
+        g = info["record"]
+        from_dt = parse_time(g.get("from"))
+        candidates = []
+        if from_dt is not None:
+            for wid, ws_dt in stop_starts:
+                if wid in info["wids"] and ws_dt is not None and from_dt >= ws_dt - datetime.timedelta(seconds=KILL_END_TOLERANCE_SECONDS):
+                    candidates.append((ws_dt, wid))
+        if candidates:
+            candidates.sort()
+            gap_owner[gid] = candidates[-1][1]
+        else:
+            listed = ", ".join(info["wids"]) or "no stop"
+            problems.append(f"audit-gap record {gid} ({g.get('part')}/{g.get('reason')}, from {g.get('from')}) "
+                            f"belongs to no stop (listed at {listed})")
     for wid in order:
         w = windows[wid]
         c = counts.get(wid)
@@ -833,6 +1095,9 @@ def cmd_restarts(args):
                  "duplicate_hashes": None, "unrelated_rows": None, "confirmed": False, "exporter_drained": False,
                  "query_errors": 0, "metrics_errors": 0}
         dispatched_hashes = len(w["dispatched_hashes"])
+        matched_st = matched_status.get(wid)
+        matched_ok = matched_st is not None and matched_st["ok"]
+        matched_error = matched_st["error"] if matched_st is not None and not matched_st["ok"] else None
         count_error = None
         if c["confirmed"] and c["dispatched"] is not None and c["dispatched"] != dispatched_hashes:
             count_error = (f"count query joined {c['dispatched']} dispatched hashes but the window has "
@@ -843,17 +1108,61 @@ def cmd_restarts(args):
                 w["hash_errors"].append(msg)
         confirmed = bool(c["confirmed"] and not count_error and not w["hash_errors"] and not w["load_errors"])
         rows, distinct = c["matched_rows"], c["matched_distinct"]
+        if confirmed and (rows is None or distinct is None):
+            count_error = "the count is confirmed but matched_rows or matched_distinct is missing"
+            confirmed = False
+        matched_set = matched_st["hashes"] if matched_ok else None
+        if confirmed and matched_ok:
+            missing_set = set(w["dispatched_hashes"]) - matched_set
+            if len(missing_set) != dispatched_hashes - distinct:
+                count_error = (f"the matched hash set gives {len(missing_set)} missing hashes but the counts give "
+                               f"{dispatched_hashes - distinct}")
+                confirmed = False
+        results_measured = all(h in w["results"] for h in w["dispatched_hashes"])
+        not_connected_requests = (sum(1 for h in w["dispatched_hashes"] if w["results"].get(h) == 0)
+                                  if results_measured else None)
+        unanswered_requests = (sum(1 for h in w["dispatched_hashes"] if w["results"].get(h) == -1)
+                               if results_measured else None)
+        answered = sum(v for k, v in w["statuses"].items() if k not in ("0", "-1"))
+        unanswered = sum(v for k, v in w["statuses"].items() if k in ("0", "-1"))
         if confirmed and rows is not None and distinct is not None:
             duplicate = rows - distinct
             missing = dispatched_hashes - distinct
             extra_distinct = 0
-            unanswered = sum(v for k, v in w["statuses"].items() if k == "0")
-            answered = sum(v for k, v in w["statuses"].items() if k != "0")
-            lost_ans = max(0, answered - distinct)
         else:
-            answered = sum(v for k, v in w["statuses"].items() if k != "0")
-            unanswered = int(w["statuses"].get("0", 0))
-            duplicate = missing = extra_distinct = lost_ans = None
+            duplicate = missing = extra_distinct = None
+        missing_hashes = None
+        if confirmed and missing is not None:
+            if matched_ok:
+                missing_hashes = sorted(set(w["dispatched_hashes"]) - matched_set)
+            elif missing == 0:
+                missing_hashes = []
+        not_connected_without_record = None
+        unanswered_without_record = None
+        lost_records_count = None
+        if missing is not None:
+            if missing_hashes is not None and results_measured:
+                not_connected_without_record = sum(1 for h in missing_hashes if w["results"].get(h) == 0)
+                unanswered_without_record = sum(1 for h in missing_hashes if w["results"].get(h) == -1)
+                lost_records_count = missing - not_connected_without_record
+            elif missing_hashes is not None:
+                not_connected_without_record = 0 if results_measured else None
+                unanswered_without_record = 0 if results_measured else None
+                lost_records_count = missing
+            else:
+                lost_records_count = missing
+        lost_hashes = None
+        if missing_hashes is not None:
+            if results_measured:
+                lost_hashes = [h for h in missing_hashes if w["results"].get(h) != 0]
+            else:
+                lost_hashes = list(missing_hashes)
+        lost_ans = None
+        if confirmed and rows is not None and distinct is not None:
+            if results_measured and missing_hashes is not None:
+                lost_ans = sum(1 for h in missing_hashes if w["results"].get(h, 0) > 0)
+            else:
+                lost_ans = max(0, answered - distinct)
         out = {
             "id": w["id"],
             "kind": w["kind"],
@@ -881,7 +1190,11 @@ def cmd_restarts(args):
             "duplicate_hashes": c["duplicate_hashes"],
             "missing_records": missing,
             "extra_distinct_records": extra_distinct,
-            "lost_records": missing,
+            "lost_records": lost_records_count,
+            "not_connected_requests": not_connected_requests,
+            "not_connected_without_record": not_connected_without_record,
+            "unanswered_requests": unanswered_requests,
+            "unanswered_without_record": unanswered_without_record,
             "extra_records": extra_distinct,
             "lost_answered_records": lost_ans,
             "unrelated_session_rows": c["unrelated_rows"],
@@ -891,51 +1204,420 @@ def cmd_restarts(args):
             "query_errors": c["query_errors"],
             "metrics_errors": c["metrics_errors"],
             "incomplete_count": not confirmed,
+            "settle_seconds": settle.get(wid),
             "load_errors": w["load_errors"],
             "hash_errors": w["hash_errors"],
+            "dispatch_time_errors": w["dispatch_time_errors"],
+            "result_errors": w["result_errors"],
             "by_path": w["by_path"],
             "phases": w["phases"],
         }
+        win_problems = []
         if w["id"] == "quiet" and w["error"]:
             problems.append(f"quiet run: {w['error']}")
         if w["load_errors"] or w["hash_errors"]:
             problems.append(f"{w['id']}: " + "; ".join((w["load_errors"] + w["hash_errors"])[:2]))
+        if w["dispatch_time_errors"]:
+            problems.append(f"{w['id']}: " + "; ".join(w["dispatch_time_errors"][:2]))
+        if w["result_errors"]:
+            problems.append(f"{w['id']}: " + "; ".join(w["result_errors"][:2]))
         if not confirmed:
             extra = f", count_error={count_error}" if count_error else ""
             problems.append(f"{w['id']}: audit record count was not confirmed (query_errors={c['query_errors']}, "
                             f"metrics_errors={c['metrics_errors']}, exporter_drained={c['exporter_drained']}, "
                             f"rows={rows}, distinct={distinct}{extra})")
+        if matched_error:
+            win_problems.append(f"{w['id']}: the matched hash query failed: {matched_error}")
+        elif current_format and not matched_ok:
+            win_problems.append(f"{w['id']}: matched hashes were not measured (no result was recorded)")
+        if current_format and w["dispatch_time_missing"]:
+            win_problems.append(f"{w['id']}: no dispatch time was recorded for {w['dispatch_time_missing']} dispatched request(s)")
+        if current_format and w["result_missing"]:
+            win_problems.append(f"{w['id']}: no request result was recorded for {w['result_missing']} dispatched request(s)")
         if w["kind"] == "quiet":
-            out["passed"] = (w["calls_sent"] > 0 and confirmed and missing == 0 and duplicate == 0 and extra_distinct == 0)
+            out["passed"] = (w["calls_sent"] > 0 and confirmed and lost_records_count == 0 and duplicate == 0 and extra_distinct == 0)
             quiet = out
+            for msg in win_problems:
+                problems.append(msg)
             if w["calls_sent"] <= 0:
                 problems.append("quiet run sent no requests")
             elif confirmed:
-                if missing:
-                    problems.append(f"quiet run is missing {missing} of {w['calls_sent']} audit records")
+                if lost_records_count:
+                    problems.append(f"quiet run is missing {lost_records_count} of {w['calls_sent']} audit records")
                 if duplicate:
                     problems.append(f"quiet run has {duplicate} duplicate audit records")
                 if extra_distinct:
                     problems.append(f"quiet run has {extra_distinct} more distinct records than calls sent")
         else:
-            out_windows.append(out)
+            sp = []
+
+            def stop_problem(msg):
+                problems.append(msg)
+                sp.append(msg)
+
+            for msg in win_problems:
+                stop_problem(msg)
+            planned = w["method"] != "crictl-kill"
+            container_end_dt = parse_time(w["container_ended"]) if w["container_ended"] else None
+            out["planned"] = planned
+            out["container_ended"] = w["container_ended"]
+            out["container_ready"] = w["container_ready"]
+            # Only a killed collector can lose records after its end: what is sent to it before the replacement is ready.
+            # The senders of every other part end with it.
+            ready_dt = None
+            if w["target"] == "collector" and w["container_ready"]:
+                ready_dt = parse_time(w["container_ready"])
+            out["away_seconds"] = w["away_seconds"]
+            out["away_seconds_expected"] = None
+            out["console_actions_sent"] = w["console_actions_sent"]
+            out["console_actions_answered"] = w["console_actions_answered"]
+            out["console_actions_before_answered"] = w["console_actions_before_answered"]
+            out["console_actions_after_answered"] = w["console_actions_after_answered"]
+            out["kill_window_seconds"] = None if planned else KILL_WINDOW_SECONDS
+            out["kill_end_tolerance_seconds"] = None if planned else KILL_END_TOLERANCE_SECONDS
             if w["error"]:
-                problems.append(f"stop {w['id']}: {w['error']}")
+                stop_problem(f"stop {w['id']}: {w['error']}")
             elif w["ready_after_seconds"] is None:
-                problems.append(f"stop {w['id']} did not record when the pod became ready")
+                stop_problem(f"stop {w['id']} did not record when the pod became ready")
+            # Point 15: the away time of a scale stop must be recorded and at least what the stop asks for.
+            away_min = re.fullmatch(r"clickhouse:(\d+)m", str(w["id"] or ""))
+            if planned and w["method"] == "scale":
+                away_expected = int(away_min.group(1)) * 60 if away_min else None
+                out["away_seconds_expected"] = away_expected
+                if away_expected is None:
+                    if current_format:
+                        stop_problem(f"stop {w['id']}: cannot tell how long ClickHouse should be away (id is not clickhouse:<minutes>m)")
+                elif w["away_seconds"] is None:
+                    stop_problem(f"stop {w['id']}: away_seconds was not recorded")
+                elif w["away_seconds"] < away_expected - 0.1:
+                    stop_problem(f"stop {w['id']}: was away {w['away_seconds']} s, want at least {away_expected} s")
+            # Point 10: successful calls on both paths, without 401 answers (expired token).
+            if current_format:
+                for path_name in ("llm-key", "mcp-mask"):
+                    bp = w["by_path"].get(path_name)
+                    if not isinstance(bp, dict) or int(bp.get("completed", 0) or 0) <= 0:
+                        stop_problem(f"stop {w['id']}: no successful calls on path {path_name} (completed 0)")
+                    if isinstance(bp, dict):
+                        n401 = int((bp.get("statuses") or {}).get("401", 0) or 0)
+                        if n401 > 0:
+                            stop_problem(f"stop {w['id']}: path {path_name} got {n401} 401 responses (expired or invalid token)")
+            # Rule 1: a planned stop must lose no gateway call record.
+            if planned and confirmed:
+                totals["planned_lost_records"] += lost_records_count or 0
+                if lost_records_count:
+                    stop_problem(f"stop {w['id']} lost {lost_records_count} audit records (a planned stop must lose none)")
+            # Rule 2: duplicates in a planned stop fail with ALLOW_DUPLICATES=0; old reports did not record the setting.
+            duplicate_ok = None
+            duplicate_problem = ""
+            if planned and confirmed and duplicate is not None:
+                if allow_duplicates is None:
+                    duplicate_problem = "not measured: ALLOW_DUPLICATES was not recorded"
+                elif duplicate > 0 and not allow_duplicates:
+                    duplicate_ok = False
+                    duplicate_problem = f"stored {duplicate} duplicate audit records with ALLOW_DUPLICATES=0"
+                    stop_problem(f"stop {w['id']} {duplicate_problem}")
+                else:
+                    duplicate_ok = True
+            out["duplicate_ok"] = duplicate_ok
+            out["duplicate_problem"] = duplicate_problem
+            # Rule 3a: audit-gap records.
+            gap_st = gap_status.get(wid)
+            gap_fields = {
+                "gap_measured": False, "gap_expected": not planned, "gap_ok": None,
+                "gap_records_count": None, "gap_records": [], "gap_record": None,
+                "gap_problem": "not measured: no audit-gap query result was recorded for this stop",
+                "gap_covers_lost_records": None, "gap_uncovered_lost_records": None,
+                "gap_coverage_problem": "", "gap_range_ok": None,
+                "gap_allowed_reasons": [], "store_away_gap_records": 0,
+            }
+            if gap_st is None:
+                if current_format:
+                    stop_problem(f"stop {w['id']}: {gap_fields['gap_problem']}")
+            elif not gap_st["ok"]:
+                gap_fields["gap_problem"] = f"the audit-gap query failed: {gap_st['error']}"
+                stop_problem(f"stop {w['id']}: {gap_fields['gap_problem']}")
+            else:
+                recs = []
+                seen_gap_ids = set()
+                for g in gap_st["gaps"]:
+                    gid = g.get("id")
+                    if gap_owner.get(gid) == wid and gid not in seen_gap_ids:
+                        seen_gap_ids.add(gid)
+                        recs.append(g)
+                gap_fields["gap_measured"] = True
+                gap_fields["gap_records_count"] = len(recs)
+                gap_fields["gap_records"] = recs
+                totals["audit_gap_records"] += len(recs)
+                if planned:
+                    # Point 9: at collector+clickhouse only store-away is allowed; all other planned stops forbid any.
+                    allowed_store_away = w["target"] == "collector+clickhouse" or w["id"] == "collector+clickhouse"
+                    if allowed_store_away:
+                        gap_fields["gap_allowed_reasons"] = ["store-away"]
+                        sa = sum(1 for g in recs if g.get("reason") == "store-away")
+                        gap_fields["store_away_gap_records"] = sa
+                        totals["store_away_gap_records"] += sa
+                        bad = [g for g in recs if g.get("reason") != "store-away"]
+                        if bad:
+                            desc = ", ".join(f"{g.get('part')}/{g.get('reason')}" for g in bad[:4])
+                            gap_fields["gap_ok"] = False
+                            gap_fields["gap_problem"] = (f"a planned stop gave {len(bad)} audit-gap record(s) that are not "
+                                                         f"store-away ({desc})")
+                            stop_problem(f"stop {w['id']}: {gap_fields['gap_problem']}")
+                        else:
+                            gap_fields["gap_ok"] = True
+                            gap_fields["gap_problem"] = ""
+                    else:
+                        if recs:
+                            desc = ", ".join(f"{g.get('part')}/{g.get('reason')}" for g in recs[:4])
+                            gap_fields["gap_ok"] = False
+                            gap_fields["gap_problem"] = f"a planned stop gave {len(recs)} audit-gap record(s) ({desc})"
+                            stop_problem(f"stop {w['id']}: {gap_fields['gap_problem']}")
+                        else:
+                            gap_fields["gap_ok"] = True
+                            gap_fields["gap_problem"] = ""
+                else:
+                    want_part = RESTARTS_GAP_PART.get(w["target"], w["target"])
+                    if len(recs) != 1 or recs[0].get("part") != want_part:
+                        if len(recs) == 1:
+                            msg = f"the audit-gap record is for part {recs[0].get('part')!r}, want {want_part!r}"
+                        else:
+                            msg = f"a kill stop gave {len(recs)} audit-gap record(s), want exactly 1 for part {want_part!r}"
+                        gap_fields["gap_ok"] = False
+                        gap_fields["gap_problem"] = msg
+                        stop_problem(f"stop {w['id']}: {msg}")
+                    elif recs[0].get("reason") != "unclean-stop":
+                        gap_fields["gap_ok"] = False
+                        gap_fields["gap_problem"] = (f"the audit-gap record has reason {recs[0].get('reason')!r}, "
+                                                     "want 'unclean-stop'")
+                        stop_problem(f"stop {w['id']}: {gap_fields['gap_problem']}")
+                    else:
+                        gap_fields["gap_ok"] = True
+                        gap_fields["gap_problem"] = ""
+                        gap_fields["gap_record"] = recs[0]
+                    # Point 7: the time range must be from <= to, near end-3 s and near the container end.
+                    if len(recs) == 1:
+                        gr = recs[0]
+                        gf, gt = parse_time(gr.get("from")), parse_time(gr.get("to"))
+                        range_problem = None
+                        range_ok = False
+                        if gf is None or gt is None:
+                            range_problem = "the audit-gap record has no readable time range"
+                        elif gf > gt:
+                            range_problem = "the audit-gap record has from after to"
+                        elif container_end_dt is None:
+                            range_problem = "the audit-gap record cannot be checked without the container end time"
+                        else:
+                            exp_to = container_end_dt
+                            latest_to = exp_to  # the collector's record lasts until its replacement takes records
+                            if ready_dt is not None:
+                                latest_to = max(exp_to, ready_dt + datetime.timedelta(seconds=GAP_AFTER_SECONDS))
+                            exp_from = container_end_dt - datetime.timedelta(seconds=GAP_BEFORE_SECONDS)
+                            if not (-GAP_RANGE_TOLERANCE_SECONDS <= (gt - exp_to).total_seconds()
+                                    <= (latest_to - exp_to).total_seconds() + GAP_RANGE_TOLERANCE_SECONDS):
+                                range_problem = (f"the audit-gap record ends {gr.get('to')} which is not within "
+                                                 f"{GAP_RANGE_TOLERANCE_SECONDS:g} s of the container end {w['container_ended']}")
+                            elif abs((gf - exp_from).total_seconds()) > GAP_RANGE_TOLERANCE_SECONDS:
+                                range_problem = (f"the audit-gap record starts {gr.get('from')} which is not within "
+                                                 f"{GAP_RANGE_TOLERANCE_SECONDS:g} s of {GAP_BEFORE_SECONDS:g} s before "
+                                                 f"the container end {w['container_ended']}")
+                            else:
+                                range_ok = True
+                        gap_fields["gap_range_ok"] = range_ok
+                        if not range_ok:
+                            if gap_fields["gap_ok"] is True:
+                                gap_fields["gap_ok"] = False
+                            gap_fields["gap_problem"] = ((gap_fields["gap_problem"] + "; ") if gap_fields["gap_problem"] else "") + (range_problem or "invalid range")
+                            stop_problem(f"stop {w['id']}: {range_problem}")
+            out.update(gap_fields)
+            # Rule 3b: kill window and gap coverage.
+            kill_fields = {
+                "kill_recency_measured": None, "kill_recency_ok": None, "kill_recency_problem": "",
+                "lost_records_within_kill_window": None, "lost_records_outside_kill_window": None,
+                "lost_records_without_time": None, "lost_records_max_seconds_before_end": None,
+            }
+            if not planned:
+                lost_times = None
+                if lost_hashes is not None:
+                    times = w["dispatch_times"]
+                    if all(h in times for h in lost_hashes):
+                        lost_times = [times[h] for h in lost_hashes]
+                recency_measurable = False
+                if confirmed and missing is not None and matched_ok and container_end_dt is not None and lost_times is not None:
+                    recency_measurable = True
+                if recency_measurable:
+                    times = w["dispatch_times"]
+                    within = outside = without = 0
+                    after_end = KILL_END_TOLERANCE_SECONDS
+                    if ready_dt is not None:
+                        after_end = max(after_end, (ready_dt - container_end_dt).total_seconds())
+                    ages = []
+                    for h in lost_hashes:
+                        t = times.get(h)
+                        if t is None:
+                            without += 1
+                            continue
+                        age = (container_end_dt - t).total_seconds()
+                        ages.append(age)
+                        if -after_end <= age <= KILL_WINDOW_SECONDS + KILL_END_TOLERANCE_SECONDS:
+                            within += 1
+                        else:
+                            outside += 1
+                    if without > 0:
+                        kill_fields["kill_recency_problem"] = f"not measured: no dispatch time for {without} lost record(s)"
+                        kill_fields["lost_records_without_time"] = without
+                    else:
+                        kill_fields["kill_recency_measured"] = True
+                        kill_fields["kill_recency_ok"] = (outside == 0)
+                        kill_fields["lost_records_within_kill_window"] = within
+                        kill_fields["lost_records_outside_kill_window"] = outside
+                        kill_fields["lost_records_without_time"] = 0
+                        kill_fields["lost_records_max_seconds_before_end"] = round(max(ages), 3) if ages else None
+                        if outside:
+                            oldest = max(ages)
+                            if oldest > KILL_WINDOW_SECONDS + KILL_END_TOLERANCE_SECONDS:
+                                why = (f"{outside} lost record(s) were sent more than {KILL_WINDOW_SECONDS:g} s before the "
+                                       f"container ended (oldest {oldest:.1f} s before; allowed 1 s tolerance)")
+                            else:
+                                why = (f"{outside} lost record(s) were sent outside the kill window around the container end "
+                                       f"(oldest {oldest:.1f} s before; allowed 1 s tolerance)")
+                            kill_fields["kill_recency_problem"] = why
+                            stop_problem(f"stop {w['id']}: {why}")
+                        else:
+                            kill_fields["kill_recency_problem"] = ""
+                else:
+                    if matched_error:
+                        kill_fields["kill_recency_problem"] = f"the matched hash query failed: {matched_error}"
+                    elif container_end_dt is None:
+                        kill_fields["kill_recency_problem"] = "not measured: the container end time was not recorded"
+                    elif not matched_ok:
+                        kill_fields["kill_recency_problem"] = "not measured: matched hashes were not recorded for this stop"
+                    elif lost_hashes is None:
+                        kill_fields["kill_recency_problem"] = "not measured: lost record identities were not recorded for this stop"
+                    elif lost_times is None:
+                        kill_fields["kill_recency_problem"] = "not measured: dispatch times were not recorded for the lost records"
+                    elif not confirmed or missing is None:
+                        kill_fields["kill_recency_problem"] = "not measured: the audit record count was not confirmed"
+                    else:
+                        kill_fields["kill_recency_problem"] = "not measured: the kill window could not be checked"
+                    if current_format:
+                        stop_problem(f"stop {w['id']}: {kill_fields['kill_recency_problem']}")
+                if gap_fields.get("gap_ok") is True and confirmed and missing is not None:
+                    if lost_times is None:
+                        gap_fields["gap_coverage_problem"] = "not measured: lost record times or matched hashes were not recorded"
+                        if current_format:
+                            stop_problem(f"stop {w['id']}: {gap_fields['gap_coverage_problem']}")
+                    else:
+                        gr = gap_fields.get("gap_record") or {}
+                        gf, gt = parse_time(gr.get("from")), parse_time(gr.get("to"))
+                        if gf is None or gt is None:
+                            gap_fields["gap_ok"] = False
+                            gap_fields["gap_problem"] = "the audit-gap record has no readable time range"
+                            stop_problem(f"stop {w['id']}: {gap_fields['gap_problem']}")
+                        else:
+                            fsec, tsec = whole_seconds(gf), whole_seconds(gt)
+                            uncovered = sum(1 for t in lost_times if not (fsec <= whole_seconds(t) <= tsec))
+                            gap_fields["gap_covers_lost_records"] = (uncovered == 0)
+                            gap_fields["gap_uncovered_lost_records"] = uncovered
+                            if uncovered:
+                                gap_fields["gap_ok"] = False
+                                gap_fields["gap_problem"] = f"the audit-gap record does not cover {uncovered} lost record(s)"
+                                stop_problem(f"stop {w['id']}: {gap_fields['gap_problem']}")
+                out.update(gap_fields)
+            out.update(kill_fields)
+            # Rule 5: the console's own records during a planned console stop.
+            cst = console_status.get(wid)
+            c_before = w["console_actions_before_answered"]
+            c_after = w["console_actions_after_answered"]
+            console_stop = planned and (w["target"] == "console" or w["id"] == "console")
+            console_fields = {
+                "console_measured": False,
+                "console_actions_sent": w["console_actions_sent"],
+                "console_actions_answered": w["console_actions_answered"],
+                "console_actions_before_answered": c_before,
+                "console_actions_after_answered": c_after,
+                "console_records_stored": None, "console_records_suppressed": None,
+                "console_records_lost": None, "console_records_extra": None,
+                "console_problem": "not measured: no console load in this stop",
+            }
+            console_here = (w["console_actions_sent"] is not None or w["console_actions_answered"] is not None
+                            or c_before is not None or c_after is not None or cst is not None or console_stop)
+            if console_here:
+                if cst is None:
+                    console_fields["console_problem"] = "not measured: no console record query result was recorded for this stop"
+                    if current_format and console_stop:
+                        stop_problem(f"stop {w['id']}: {console_fields['console_problem']}")
+                elif not cst["ok"]:
+                    console_fields["console_problem"] = f"the console record query failed: {cst['error']}"
+                    stop_problem(f"stop {w['id']}: {console_fields['console_problem']}")
+                else:
+                    if console_stop and (c_before is None or c_after is None or c_before <= 0 or c_after <= 0):
+                        if c_before is None or c_after is None:
+                            if current_format:
+                                console_fields["console_problem"] = (
+                                    f"not measured: no console request was answered before and after the stop "
+                                    f"(before={c_before if c_before is not None else 0}, "
+                                    f"after={c_after if c_after is not None else 0})")
+                                stop_problem(f"stop {w['id']}: {console_fields['console_problem']}")
+                        else:
+                            console_fields["console_problem"] = (
+                                f"not measured: no console request was answered before and after the stop "
+                                f"(before={c_before}, after={c_after})")
+                            stop_problem(f"stop {w['id']}: {console_fields['console_problem']}")
+                    elif not console_stop and c_before is not None and (c_before <= 0 or (c_after or 0) <= 0):
+                        console_fields["console_problem"] = "not measured: no console request was answered before and after the stop"
+                    else:
+                        answered_c = w["console_actions_answered"] or 0
+                        stored_c, suppressed_c = cst["records"], cst["suppressed"]
+                        lost_c = max(0, answered_c - stored_c - suppressed_c)
+                        extra_c = max(0, stored_c + suppressed_c - answered_c)
+                        console_fields.update({
+                            "console_measured": True, "console_records_stored": stored_c,
+                            "console_records_suppressed": suppressed_c, "console_records_lost": lost_c,
+                            "console_records_extra": extra_c, "console_problem": "",
+                        })
+                        console_measured_any = True
+                        totals["console_actions_answered"] += answered_c
+                        totals["console_records_stored"] += stored_c
+                        totals["console_records_lost"] += lost_c
+                        if lost_c:
+                            console_fields["console_problem"] = (
+                                f"lost {lost_c} console audit record(s) (actions answered {answered_c}, records stored "
+                                f"{stored_c}, suppressed {suppressed_c})")
+                            stop_problem(f"stop {w['id']}: {console_fields['console_problem']}")
+                        if extra_c:
+                            msg = f"{extra_c} console audit record(s) more than the console actions answered ({answered_c})"
+                            stop_problem(f"stop {w['id']}: {msg}")
+                            console_fields["console_problem"] = (
+                                (console_fields["console_problem"] + "; ") if console_fields["console_problem"] else "") + msg
+                        if suppressed_c:
+                            msg = f"the console load suppressed {suppressed_c} refusals; raise CONSOLE_INTERVAL"
+                            stop_problem(f"stop {w['id']}: {msg}")
+                            console_fields["console_problem"] = (
+                                (console_fields["console_problem"] + "; ") if console_fields["console_problem"] else "") + msg
+            out.update(console_fields)
+            out["problems"] = sp
+            out_windows.append(out)
             totals["calls_sent"] += w["calls_sent"]
             totals["calls_skipped"] += w["calls_skipped"]
             totals["completed"] += w["completed"]
             totals["errors"] += w["errors"]
             for k, v in w["statuses"].items():
                 totals["statuses"][k] = totals["statuses"].get(k, 0) + v
+            if not_connected_requests is not None:
+                totals["not_connected_requests"] += not_connected_requests
+            if not_connected_without_record is not None:
+                totals["not_connected_without_record"] += not_connected_without_record
+            if unanswered_requests is not None:
+                totals["unanswered_requests"] += unanswered_requests
+            if unanswered_without_record is not None:
+                totals["unanswered_without_record"] += unanswered_without_record
             if confirmed and rows is not None and distinct is not None:
                 totals["records_stored"] += rows
                 totals["records_distinct"] += distinct
                 totals["missing_records"] += missing
                 totals["duplicate_records"] += duplicate
                 totals["duplicate_hashes"] += int(c["duplicate_hashes"] or 0)
-                totals["lost_records"] += missing
+                totals["lost_records"] += lost_records_count or 0
                 totals["extra_records"] += extra_distinct
                 totals["unrelated_session_rows"] += int(c["unrelated_rows"] or 0)
             else:
@@ -950,14 +1632,828 @@ def cmd_restarts(args):
     doc["quiet"] = quiet
     doc["stops"] = out_windows
     doc["totals"] = totals
-    doc["console_audit_loss_measured"] = False
-    doc["match"] = ("only call records (no ambit.kind) in the window time range whose ambit.session.client hash is one of "
-                    "the hashes of the requests this suite dispatched (session headers written by the load tool) are "
-                    "counted; rows with any other hash are counted as unrelated_session_rows and ignored; missing hashes "
-                    "are dispatched requests without a row, duplicate rows are rows of a dispatched hash above one per "
-                    "hash; a count is confirmed only after the collector exporter queue and in-flight requests are zero "
-                    "and the matched counts stay unchanged for DRAIN_STABLE")
-    doc["explanations"] = {"console_shutdown_issue_394": CONSOLE_SHUTDOWN_NOTE}
+    doc["audit_gap_records_before_suite"] = {"count": len(gaps_before), "records": gaps_before}
+    doc["format_version"] = 2 if current_format else None
+    doc["allow_duplicates"] = allow_duplicates
+    if allow_duplicates is True:
+        doc["duplicate_rule"] = "duplicates allowed (ALLOW_DUPLICATES=1)"
+    elif allow_duplicates is False:
+        doc["duplicate_rule"] = "a duplicate record fails a planned stop (ALLOW_DUPLICATES=0)"
+    else:
+        doc["duplicate_rule"] = "not measured (ALLOW_DUPLICATES was not recorded)"
+    doc["kill_window_seconds"] = KILL_WINDOW_SECONDS
+    doc["kill_end_tolerance_seconds"] = KILL_END_TOLERANCE_SECONDS
+    doc["console_audit_loss_measured"] = console_measured_any
+    doc["match"] = ("only call records (no ambit.kind) in a wider time window around the window time range whose "
+                    "ambit.session.client hash is one of the hashes of the requests this suite dispatched (session "
+                    "headers written by the load tool) are counted; rows with any other hash are counted as "
+                    "unrelated_session_rows and ignored; missing hashes are dispatched requests without a row "
+                    "(only a request with result 0, nothing written to a connection, is counted as not_connected and "
+                    "not as lost; a request with result -1, written with no HTTP answer, without a row is counted as "
+                    "unanswered_without_record and as lost); duplicate rows are rows of a dispatched hash above one "
+                    "per hash; a count is confirmed only after the collector exporter queue and in-flight requests "
+                    "are zero and the matched counts stay unchanged for DRAIN_STABLE")
+    doc["rule"] = {
+        "planned_stops": "a planned stop (delete-pod, rollout, scale) must lose 0 audit records (a request with "
+                         "result 0, nothing written to a connection, is not a lost record; a request with result -1, "
+                         "written with no HTTP answer, without a record counts as lost in unanswered_without_record) "
+                         "and have a confirmed count; a planned stop must give no audit-gap record, except "
+                         "collector+clickhouse where store-away records are allowed and counted; a duplicate in a "
+                         "planned stop fails when ALLOW_DUPLICATES=0",
+        "kills": "a kill (crictl-kill) may lose records only when every lost request, including a request with result "
+                 "-1 written with no HTTP answer, was dispatched within 2 s before the container ended (finishedAt "
+                 "is whole seconds, so 1 s tolerance applies on both sides: -1 s to +3 s around finishedAt), and "
+                 "exactly one audit-gap record for the part, reason unclean-stop, with a range from/to near "
+                 "end-3 s/end, covers every lost record",
+        "console_records": "a planned console stop needs answered console requests before and after the stop and "
+                           "must store one console audit record for every console action the console answered (401); "
+                           "a lost console record fails the suite",
+        "paths": "every stop needs successful calls on both paths (llm-key and mcp-mask) and no 401 answers",
+        "quiet": "the quiet run must send requests, store every record once and have a confirmed count",
+        "current_format": "format_version 2 requires every applicable measurement (dispatch times and results, "
+                          "matched hashes, audit-gap result, console result, away time); not measured is only for old reports",
+    }
+    not_measured = []
+    if allow_duplicates is None:
+        not_measured.append("duplicate policy: not measured (ALLOW_DUPLICATES was not recorded)")
+    if not console_measured_any:
+        not_measured.append("console records: not measured (no console stop with an answered console load)")
+    for s in out_windows:
+        if s.get("planned") is False and s.get("kill_recency_measured") is not True:
+            not_measured.append(f"kill window of {s['id']}: {s.get('kill_recency_problem') or 'not measured'}")
+        if s.get("gap_measured") is not True:
+            not_measured.append(f"audit-gap record of {s['id']}: not measured")
+        elif s.get("planned") is False and s.get("gap_ok") is True and s.get("gap_covers_lost_records") is None:
+            not_measured.append(f"audit-gap coverage of {s['id']}: "
+                                f"{s.get('gap_coverage_problem') or 'not measured'}")
+    doc["not_measured"] = not_measured
+    doc["explanations"] = {
+        "console_shutdown_issue_394": (CONSOLE_SHUTDOWN_NOTE_MEASURED if console_measured_any
+                                       else CONSOLE_SHUTDOWN_NOTE_NOT_MEASURED),
+    }
+    write_json(args.out, doc)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Upgrade audit: the same block queries and load tool as the restart suite, across an ambit upgrade in test/rollback.sh.
+
+def parse_masking_output(text):
+    """ClickHouse count of guard masking records: one row records, distinct call IDs."""
+    lines = [x for x in (text or "").strip().splitlines() if x.strip()]
+    if not lines:
+        raise ValueError("empty guard masking record result")
+    cols = lines[-1].strip().split("\t")
+    if len(cols) < 2 or not cols[0].isdigit() or not cols[1].isdigit():
+        raise ValueError(f"unexpected guard masking record row: {lines[-1]!r}")
+    return {"records": int(cols[0]), "distinct_call_ids": int(cols[1])}
+
+
+def parse_gateway_calls_output(text):
+    """Gateway call IDs: block rows hash, call_id, count; a done row marks success."""
+    calls = {}
+    done = False
+    for line in (text or "").splitlines():
+        line = line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        cols = line.split("\t")
+        kind = cols[0].strip()
+        if kind == "block":
+            if len(cols) < 4 or not re.fullmatch(r"[0-9a-f]{16}", cols[1].strip()) or not cols[3].strip().isdigit():
+                raise ValueError(f"unexpected gateway call row: {line!r}")
+            calls.setdefault(cols[1].strip(), []).append((cols[2].strip(), int(cols[3])))
+        elif kind == "done":
+            done = True
+        else:
+            raise ValueError(f"unexpected gateway call row: {line!r}")
+    if not done:
+        raise ValueError("the gateway call result has no done row")
+    return calls
+
+
+def parse_masking_ids_output(text):
+    """Guard masking record counts per ambit.call_id: row rows id, count and one done row."""
+    counts = {}
+    done = False
+    for line in (text or "").splitlines():
+        line = line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        cols = line.split("\t")
+        kind = cols[0].strip()
+        if kind == "row":
+            if len(cols) < 3 or not cols[1].strip() or not cols[2].strip().isdigit():
+                raise ValueError(f"unexpected masking id row: {line!r}")
+            counts[cols[1].strip()] = counts.get(cols[1].strip(), 0) + int(cols[2])
+        elif kind == "done":
+            done = True
+        else:
+            raise ValueError(f"unexpected masking id row: {line!r}")
+    if not done:
+        raise ValueError("the masking id result has no done row")
+    return counts
+
+
+UPGRADE_PART_PATHS = {"gateway": ("llm-key", "mcp-mask"), "guard": ("mcp-mask",),
+                      "collector": ("llm-key", "mcp-mask"), "console": ("console",),
+                      "clickhouse": ("llm-key", "mcp-mask")}
+# The upgrade replaces these; the gateway and ClickHouse may stay, and the report then names them.
+UPGRADE_MUST_RESTART = ("guard", "collector", "console")
+UPGRADE_REQUEST_TIMEOUT_MS = 10000  # the load tool's -timeout in lib-ap9.sh
+
+
+def read_part_rows(path):
+    """Part snapshot TSV rows: time_ms, part, pod, uid, ready, deleting, container starts."""
+    parts = {}
+    for line in open(path, encoding="utf-8"):
+        cols = line.rstrip("\n").split("\t")
+        if len(cols) < 7 or not cols[0].isdigit():
+            continue
+        parts.setdefault(cols[1], []).append({
+            "ms": int(cols[0]), "pod": cols[2], "uid": cols[3], "ready": cols[4] == "1",
+            "deleting": cols[5] == "1", "starts": cols[6]})
+    return parts
+
+
+def part_identity_set(rows):
+    return sorted({(r["uid"], r["starts"]) for r in rows})
+
+
+def compute_part_restarts(before_parts, after_parts, sample_rows):
+    """Per part: before/after pod UIDs and container starts, stop/ready times and whether it restarted."""
+    out = {}
+    samples_by_part = {}
+    for r in sample_rows:
+        samples_by_part.setdefault(r["part"], []).append(r)
+    for part in UPGRADE_PART_PATHS:
+        before = before_parts.get(part) or []
+        after = after_parts.get(part) or []
+        bset, aset = part_identity_set(before), part_identity_set(after)
+        restarted = bset != aset
+        rows = sorted(samples_by_part.get(part, []), key=lambda r: r["ms"])
+        stop_ms = ready_ms = None
+        if restarted:
+            for r in rows:
+                ident = (r["uid"], r["starts"])
+                if ident in bset and (not r["ready"] or r["deleting"]):
+                    stop_ms = r["ms"] if stop_ms is None else min(stop_ms, r["ms"])
+            if stop_ms is None:
+                for ms in sorted({r["ms"] for r in rows}):
+                    snap = [r for r in rows if r["ms"] == ms]
+                    if part_identity_set(snap) != bset:
+                        stop_ms = ms
+                        break
+            if stop_ms is not None:
+                for ms in sorted({r["ms"] for r in rows}):
+                    if ms < stop_ms:
+                        continue
+                    snap = [r for r in rows if r["ms"] == ms]
+                    ids = {(r["uid"], r["starts"]) for r in snap if r["ready"] and not r["deleting"]}
+                    if set(aset).issubset(ids) and not (set(bset) & {(r["uid"], r["starts"]) for r in snap}):
+                        ready_ms = ms
+                        break
+        out[part] = {
+            "restarted": restarted,
+            "status": "restarted" if restarted else "not restarted in this upgrade",
+            "before": [{"pod": r["pod"], "pod_uid": r["uid"], "container_starts": r["starts"]} for r in before],
+            "after": [{"pod": r["pod"], "pod_uid": r["uid"], "container_starts": r["starts"]} for r in after],
+            "stop_time_ms": stop_ms, "ready_time_ms": ready_ms,
+            "stop_time": iso_ms(stop_ms), "ready_time": iso_ms(ready_ms),
+        }
+    return out
+
+
+def iso_ms(ms):
+    if ms is None:
+        return None
+    return datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (ms % 1000)
+
+
+def parse_console_actions(text):
+    """The host console load file of the upgrade audit: one attempt per line, start TAB end (host milliseconds) TAB
+    HTTP code. Only a 401 answer proves that the console had to write a refusal record."""
+    actions = []
+    codes = {}
+    for line in (text or "").splitlines():
+        cols = line.strip().split("\t")
+        if cols == [""]:
+            continue
+        if len(cols) != 3 or not cols[0].isdigit() or not cols[1].isdigit():
+            raise ValueError(f"unexpected console request line: {line!r}")
+        actions.append({"time": int(cols[0]), "end": int(cols[1]), "code": cols[2]})
+        codes[cols[2]] = codes.get(cols[2], 0) + 1
+    actions.sort(key=lambda a: a["time"])
+    return {"sent": len(actions), "answered": sum(1 for a in actions if a["code"] == "401"),
+            "statuses": codes, "actions": actions}
+
+
+def read_clock(path):
+    """The measured clock difference: offset_ms (ClickHouse minus host) TAB tolerance_ms."""
+    cols = open(path, encoding="utf-8").read().split()
+    if len(cols) != 2 or not re.fullmatch(r"-?[0-9]+", cols[0]) or not cols[1].isdigit():
+        raise ValueError("the clock difference between the host and ClickHouse was not measured")
+    return {"offset_ms": int(cols[0]), "tolerance_ms": int(cols[1])}
+
+
+def upgrade_console_times_sql(ws, we, pad=0):
+    """Query: console refusal record timestamps (milliseconds) and suppressed counts in the padded window."""
+    _check_window_times(ws, we)
+    pad = _check_pad(pad)
+    lo = "toDateTime64('" + ws + "', 9, 'UTC')"
+    hi = "toDateTime64('" + we + "', 9, 'UTC')"
+    if pad:
+        lo += f" - INTERVAL {pad} SECOND"
+        hi += f" + INTERVAL {pad} SECOND"
+    return ("SELECT 'row', toUnixTimestamp64Milli(Timestamp), toUInt32OrZero(LogAttributes['ambit.refusal.suppressed']) "
+            "FROM otel.otel_logs WHERE " + CONSOLE_REFUSAL_WHERE + " AND Timestamp >= " + lo +
+            " AND Timestamp <= " + hi + " ORDER BY Timestamp;\nSELECT 'done', 0, 0")
+
+
+def parse_console_record_rows(text):
+    """ClickHouse refusal record timestamps of the console load: row TAB milliseconds TAB suppressed, done row."""
+    records = []
+    done = False
+    for line in (text or "").splitlines():
+        line = line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        cols = line.split("\t")
+        kind = cols[0].strip()
+        if kind == "row":
+            if len(cols) < 3 or not cols[1].strip().isdigit() or not cols[2].strip().isdigit():
+                raise ValueError(f"unexpected console record row: {line!r}")
+            records.append({"time": int(cols[1].strip()), "suppressed": int(cols[2].strip())})
+        elif kind == "done":
+            done = True
+        else:
+            raise ValueError(f"unexpected console record row: {line!r}")
+    if not done:
+        raise ValueError("the console record result has no done row")
+    return records
+
+
+def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, gaps_path, masking_path,
+                          console_actions_path, console_records_path, allow_duplicates, previous_version,
+                          candidate_version, started, ended, upgrade_started=None, upgrade_ready=None,
+                          path_sessions_path=None, gateway_calls_path=None, masking_ids_path=None,
+                          parts_before_path=None, parts_after_path=None, part_samples_path=None,
+                          mcp_sessions_path=None, clock_path=None):
+    """Build the upgrade_audit object from the raw files. Every applicable measurement is required: a missing file,
+    an unconfirmed count, a failed query or a missing dispatch time/result fails the audit with a clear reason."""
+    problems = []
+    by_path = {}
+    calls_sent = calls_skipped = 0
+    statuses = {}
+    for path, path_file in stats_rows:
+        try:
+            with open(path_file, encoding="utf-8") as f:
+                st = json.load(f)
+        except Exception as e:
+            problems.append(f"load stats for {path} cannot be read: {e}")
+            continue
+        offered = int(st.get("offered", 0))
+        skipped = int(st.get("skipped", 0) or 0)
+        if skipped == 0 and isinstance(st.get("sender"), dict):
+            skipped = int(st["sender"].get("skipped", 0) or 0)
+        calls_sent += offered
+        calls_skipped += skipped
+        bp = {"calls_sent": offered, "calls_skipped": skipped,
+              "completed": int(st.get("completed", 0)), "errors": int(st.get("errors", 0)), "statuses": {}}
+        for k, v in (st.get("statuses") or {}).items():
+            bp["statuses"][str(k)] = bp["statuses"].get(str(k), 0) + int(v)
+            statuses[str(k)] = statuses.get(str(k), 0) + int(v)
+        by_path[path] = bp
+    answered = sum(v for k, v in statuses.items() if k not in ("0", "-1"))
+    not_answered = sum(v for k, v in statuses.items() if k in ("0", "-1"))
+    for path_name in ("llm-key", "mcp-mask"):
+        bp = by_path.get(path_name)
+        if not bp or bp.get("completed", 0) <= 0:
+            problems.append(f"no successful calls on path {path_name} during the upgrade audit")
+    # Sessions file: hash, dispatch time, result (HTTP status; 0 = nothing written; -1 = written, no HTTP answer),
+    # and 1 when the load tool counted the call as successful (a 200 can carry an MCP error).
+    hashes, times, results, succeeded = set(), {}, {}, set()
+    hash_errors = []
+    time_missing = result_missing = success_missing = 0
+    try:
+        lines = [x.strip() for x in open(sessions_path, encoding="utf-8") if x.strip()]
+    except Exception as e:
+        lines = []
+        hash_errors.append(f"session hashes file cannot be read: {e}")
+    for line in lines:
+        parts = line.split()
+        h = parts[0]
+        if not re.fullmatch(r"[0-9a-f]{16}", h):
+            hash_errors.append(f"invalid session hash {h!r}")
+            continue
+        if h in hashes:
+            hash_errors.append(f"session hash {h} appears more than once")
+            continue
+        hashes.add(h)
+        if len(parts) >= 2:
+            dt = parse_dispatch_time(parts[1])
+            if dt is None:
+                time_missing += 1
+                hash_errors.append(f"invalid dispatch time {parts[1]!r}")
+            else:
+                times[h] = dt
+        else:
+            time_missing += 1
+        if len(parts) >= 3:
+            try:
+                results[h] = int(parts[2])
+            except ValueError:
+                result_missing += 1
+                hash_errors.append(f"invalid request result {parts[2]!r}")
+        else:
+            result_missing += 1
+        if len(parts) >= 4 and parts[3] in ("0", "1"):
+            if parts[3] == "1":
+                succeeded.add(h)
+        else:
+            success_missing += 1
+    if success_missing:
+        problems.append(f"no success result was recorded for {success_missing} upgrade audit request(s)")
+    for msg in hash_errors[:3]:
+        problems.append("upgrade audit session file: " + msg)
+    if time_missing:
+        problems.append(f"no dispatch time was recorded for {time_missing} upgrade audit request(s)")
+    if result_missing:
+        problems.append(f"no request result was recorded for {result_missing} upgrade audit request(s)")
+    dispatched_hashes = len(hashes)
+    if dispatched_hashes != calls_sent:
+        problems.append(f"the upgrade audit session file has {dispatched_hashes} hashes but the load sent {calls_sent} requests")
+    results_measured = all(h in results for h in hashes)
+    path_by_hash = {}
+    path_records = []
+    if path_sessions_path:
+        try:
+            for line in open(path_sessions_path, encoding="utf-8"):
+                cols = line.rstrip("\n").split("\t")
+                if len(cols) < 4 or not re.fullmatch(r"[0-9a-f]{16}", cols[1]):
+                    continue
+                path_by_hash[cols[1]] = cols[0]
+                dt = parse_dispatch_time(cols[2])
+                try:
+                    res = int(cols[3])
+                except ValueError:
+                    res = None
+                path_records.append({"path": cols[0], "hash": cols[1], "ms": int(dt.timestamp() * 1000) if dt else None,
+                                     "result": res, "ok": len(cols) > 4 and cols[4] == "1"})
+            missing_path = sorted(set(hashes) - set(path_by_hash))
+            if missing_path:
+                problems.append(f"the upgrade audit path sessions file has no path for {len(missing_path)} dispatched request(s)")
+        except Exception as e:
+            problems.append(f"the upgrade audit path sessions file cannot be read: {e}")
+    else:
+        problems.append("the upgrade audit path sessions file was not given")
+    # Count row from ap9_wait_records.
+    c = {"dispatched": None, "matched_rows": None, "matched_distinct": None, "duplicate_rows": None,
+         "duplicate_hashes": None, "unrelated_rows": None, "confirmed": False, "exporter_drained": False,
+         "query_errors": 0, "metrics_errors": 0}
+    try:
+        rows = read_tsv(counts_path)
+        if rows:
+            c = parse_counts_row(rows[0])
+        else:
+            problems.append("the upgrade audit count row is missing")
+    except Exception as e:
+        problems.append(f"the upgrade audit count row cannot be read: {e}")
+    rows, distinct = c["matched_rows"], c["matched_distinct"]
+    count_error = None
+    confirmed = bool(c["confirmed"] and not hash_errors and calls_sent > 0)
+    if c["confirmed"] and (rows is None or distinct is None):
+        count_error = "the count is confirmed but matched_rows or matched_distinct is missing"
+        confirmed = False
+    if confirmed and c["dispatched"] is not None and c["dispatched"] != dispatched_hashes:
+        count_error = f"count query joined {c['dispatched']} dispatched hashes but the load has {dispatched_hashes}"
+        confirmed = False
+    # Matched hash result.
+    matched_set = None
+    matched_error = None
+    try:
+        ms = read_matched_file(matched_path)
+        st = ms.get("upgrade") or (next(iter(ms.values())) if ms else None)
+        if st is None:
+            matched_error = "no matched hash result was recorded"
+        elif not st["ok"]:
+            matched_error = st["error"]
+        else:
+            matched_set = st["hashes"]
+    except Exception as e:
+        matched_error = str(e)
+    if matched_error:
+        problems.append(f"the upgrade audit matched hash query failed: {matched_error}")
+    if confirmed and matched_set is not None and len(set(hashes) - matched_set) != dispatched_hashes - distinct:
+        count_error = (f"the matched hash set gives {len(set(hashes) - matched_set)} missing hashes but the counts give "
+                       f"{dispatched_hashes - distinct}")
+        confirmed = False
+    if not confirmed:
+        extra = f", count_error={count_error}" if count_error else ""
+        problems.append(f"the upgrade audit record count was not confirmed (query_errors={c['query_errors']}, "
+                        f"metrics_errors={c['metrics_errors']}, exporter_drained={c['exporter_drained']}, "
+                        f"rows={rows}, distinct={distinct}{extra})")
+    duplicate = missing = lost_records = not_connected_requests = not_connected_without_record = None
+    unanswered_requests = unanswered_without_record = missing_hashes = None
+    if confirmed and rows is not None and distinct is not None:
+        duplicate = rows - distinct
+        missing = dispatched_hashes - distinct
+        missing_hashes = sorted(set(hashes) - matched_set) if matched_set is not None else None
+        not_connected_requests = (sum(1 for h in hashes if results.get(h) == 0) if results_measured else None)
+        unanswered_requests = (sum(1 for h in hashes if results.get(h) == -1) if results_measured else None)
+        if missing_hashes is not None and results_measured:
+            not_connected_without_record = sum(1 for h in missing_hashes if results.get(h) == 0)
+            unanswered_without_record = sum(1 for h in missing_hashes if results.get(h) == -1)
+            lost_records = missing - not_connected_without_record
+        elif missing_hashes is not None:
+            lost_records = missing
+    allow = parse_allow_duplicates(allow_duplicates)
+    if allow is None:
+        problems.append("ALLOW_DUPLICATES was not recorded")
+    duplicate_ok = None
+    if duplicate is not None:
+        if duplicate > 0 and allow is False:
+            duplicate_ok = False
+            problems.append(f"{duplicate} duplicate audit record(s) during the upgrade with ALLOW_DUPLICATES=0")
+        else:
+            duplicate_ok = True
+    # Audit-gap records overlapping the upgrade window: any reason other than store-away fails.
+    audit_gap_records = []
+    store_away = 0
+    gap_ok = None
+    gap_problem = ""
+    try:
+        gs = read_gaps_file(gaps_path)
+        gst = gs.get("upgrade") or (next(iter(gs.values())) if gs else None)
+        if gst is None:
+            gap_problem = "no audit-gap query result was recorded"
+            problems.append("the upgrade audit audit-gap query did not run")
+        elif not gst["ok"]:
+            gap_problem = f"the audit-gap query failed: {gst['error']}"
+            problems.append("the upgrade audit " + gap_problem)
+        else:
+            audit_gap_records = gst["gaps"]
+            bad = [g for g in audit_gap_records if g.get("reason") != "store-away"]
+            store_away = sum(1 for g in audit_gap_records if g.get("reason") == "store-away")
+            gap_ok = len(bad) == 0
+            if bad:
+                desc = "; ".join(f"part={g.get('part')} reason={g.get('reason')} from={g.get('from')} to={g.get('to')}" for g in bad[:4])
+                gap_problem = "audit-gap record(s) during the upgrade: " + desc
+                problems.append(gap_problem)
+    except Exception as e:
+        gap_problem = str(e)
+        problems.append("the upgrade audit audit-gap result cannot be read: " + str(e))
+    # Guard: match each successful MCP call by its gateway ambit.call_id to a masking record with the
+    # same ambit.call_id. Another call's record cannot cover a lost one; an empty call ID fails.
+    mcp_ok = sorted(h for h in succeeded if path_by_hash.get(h) == "mcp-mask")
+    # A cut call (-1) that reached the gateway may or may not have reached the guard.
+    mcp_cut = sorted(h for h in hashes if path_by_hash.get(h) == "mcp-mask" and results.get(h) == -1)
+    guard = {"not_verified": [], "expected": len(mcp_ok), "stored_records": None, "stored_distinct": None,
+             "duplicate_records": 0, "duplicate_call_ids": [], "lost": 0, "lost_calls": [],
+             "extra_masking_ids": 0, "duplicate_ok": None, "reason": ""}
+    gw_calls, mask_ids = None, None
+    try:
+        gw_calls = parse_gateway_calls_output(open(gateway_calls_path, encoding="utf-8").read()) if gateway_calls_path else {}
+    except Exception as e:
+        problems.append(f"the gateway call ID result cannot be read: {e}")
+        guard["reason"] = "the gateway call ID result cannot be read"
+    try:
+        mask_ids = parse_masking_ids_output(open(masking_ids_path, encoding="utf-8").read()) if masking_ids_path else {}
+    except Exception as e:
+        problems.append(f"the guard masking ID result cannot be read: {e}")
+        guard["reason"] = (guard["reason"] + "; " if guard["reason"] else "") + "the guard masking ID result cannot be read"
+    if gw_calls is not None and mask_ids is not None:
+        guard["stored_records"] = sum(mask_ids.values())
+        guard["stored_distinct"] = len(mask_ids)
+        matched_ids = set()
+        for h in mcp_ok:
+            entries = gw_calls.get(h) or []
+            cids = [cid for cid, n in entries if n > 0]
+            reason = ""
+            if not cids:
+                reason = "no gateway record/call_id"
+            elif "" in cids:
+                reason = "empty ambit.call_id"
+            elif len(set(cids)) != 1:
+                reason = "more than one gateway ambit.call_id"
+            cid = cids[0] if len(cids) == 1 else ""
+            if not reason:
+                n = mask_ids.get(cid, 0)
+                if n == 0:
+                    reason = f"no masking record for call ID {cid}"
+                else:
+                    matched_ids.add(cid)
+                    if n > 1:
+                        guard["duplicate_records"] += n - 1
+                        guard["duplicate_call_ids"].append(cid)
+            if reason:
+                guard["lost"] += 1
+                guard["lost_calls"].append({"part": "guard", "hash": h, "path": "mcp-mask",
+                                            "time": iso_ms(int(times[h].timestamp() * 1000)) if times.get(h) else None,
+                                            "time_ms": int(times[h].timestamp() * 1000) if times.get(h) else None,
+                                            "reason": reason, "call_id": cid or None})
+        for h in mcp_cut:
+            cids = {cid for cid, n in gw_calls.get(h) or [] if n > 0 and cid}
+            if not cids:
+                continue
+            if cids & set(mask_ids):
+                matched_ids |= cids
+            else:
+                ms = int(times[h].timestamp() * 1000) if times.get(h) else None
+                guard["not_verified"].append({"hash": h, "time": iso_ms(ms), "time_ms": ms,
+                                              "call_id": ", ".join(sorted(cids))})
+        guard["extra_masking_ids"] = len(set(mask_ids) - matched_ids)
+        if guard["lost"] > 0:
+            why = "; ".join(f"{c['hash']}: {c['reason']}" for c in guard["lost_calls"][:4])
+            problems.append(f"{guard['lost']} guard audit record(s) lost during the upgrade "
+                            f"(expected {len(mcp_ok)} masking records matched by ambit.call_id, matched {len(matched_ids)}; {why})")
+        allow_for_guard = parse_allow_duplicates(allow_duplicates)
+        if guard["duplicate_records"] > 0 and allow_for_guard is False:
+            guard["duplicate_ok"] = False
+            problems.append(f"{guard['duplicate_records']} guard duplicate audit record(s) during the upgrade with ALLOW_DUPLICATES=0")
+        elif allow_for_guard is not None:
+            guard["duplicate_ok"] = True
+    else:
+        guard["lost"] = None
+    # Console's own records: a refusal record cannot carry a mark of its request (the route pattern is fixed and the
+    # source address is the gateway's), so a record belongs to the request whose time span contains it. The span is
+    # widened only by the measured clock tolerance; spans that then overlap make the result ambiguous.
+    console = {"actions_sent": None, "answered": None, "stored": None, "suppressed": None,
+               "lost": None, "extra": None, "duplicate_records": None, "mode": "matched by request time", "clock": None,
+               "requests": [], "not_answered": [], "left_over": [], "lost_calls": []}
+    console_action_list = []
+    try:
+        with open(console_actions_path, encoding="utf-8") as f:
+            ca = parse_console_actions(f.read())
+        acts = ca["actions"]
+        console_action_list = acts
+        console["actions_sent"] = ca["sent"]
+        console["answered"] = ca["answered"]
+        console["not_answered"] = [{"time": a["time"], "code": a["code"]} for a in acts if a["code"] != "401"]
+        if ca["answered"] <= 0:
+            problems.append("no console request was answered during the upgrade audit")
+        with open(console_records_path, encoding="utf-8") as f:
+            cr = parse_console_record_rows(f.read())
+        # Rows equal in every column are one record delivered twice (delivery is at least once, like the gateway
+        # duplicates allowed by default): count them once, so a duplicate is not left over as an extra record.
+        seen_rows, unique = set(), []
+        for r in cr:
+            key = tuple(sorted(r.items()))
+            if key not in seen_rows:
+                seen_rows.add(key)
+                unique.append(r)
+        console["duplicate_records"] = len(cr) - len(unique)
+        if console["duplicate_records"] > 0 and parse_allow_duplicates(allow_duplicates) is False:
+            problems.append(f"{console['duplicate_records']} console duplicate audit record(s) during the upgrade with ALLOW_DUPLICATES=0")
+        cr = unique
+        console["stored"] = len(cr)
+        console["suppressed"] = sum(r["suppressed"] for r in cr)
+        clock = console["clock"] = read_clock(clock_path)
+        tol = clock["tolerance_ms"]
+        if any(b["time"] - tol <= a["end"] + tol for a, b in zip(acts, acts[1:])):
+            raise ValueError(f"not measured: console requests are closer together than the clock tolerance "
+                             f"of {tol} ms allows")
+        owned = [0] * len(acts)
+        for rec in cr:
+            t = rec["time"] - clock["offset_ms"]
+            i = next((i for i, a in enumerate(acts) if a["time"] - tol <= t <= a["end"] + tol), None)
+            if i is None:
+                console["left_over"].append(t)
+            else:
+                owned[i] += 1
+        lost, extra = 0, len(console["left_over"])
+        for a, n in zip(acts, owned):
+            if a["code"] == "401" and n == 0:
+                lost += 1
+                console["lost_calls"].append({"part": "console", "path": "console", "time_ms": a["time"],
+                                              "time": iso_ms(a["time"]), "reason": "no refusal record for this request"})
+            extra += max(n - 1, 0)
+            console["requests"].append({"time": a["time"], "end": a["end"], "code": a["code"], "records": n})
+        console["lost"] = lost
+        console["extra"] = extra
+        if console["suppressed"] > 0:
+            problems.append(f"the console load suppressed {console['suppressed']} refusals during the upgrade")
+        if lost > 0:
+            problems.append(f"{lost} console audit record(s) lost during the upgrade "
+                            f"({len(acts)} requests, {len(cr)} records)")
+        if extra > 0:
+            problems.append(f"{extra} console audit record(s) with no request of their own during the upgrade "
+                            f"(left over: {len(console['left_over'])})")
+    except Exception as e:
+        problems.append(f"the console record result cannot be read: {e}")
+    # Point 2: part snapshots (before/after pod UID and container starts), stop/ready times and load phases.
+    parts_out = {}
+    part_restarts = {}
+    try:
+        if not (parts_before_path and parts_after_path and part_samples_path):
+            raise ValueError("part snapshots were not given")
+        before_p = read_part_rows(parts_before_path)
+        after_p = read_part_rows(parts_after_path)
+        sample_rows = []
+        for path in [part_samples_path]:
+            for line in open(path, encoding="utf-8"):
+                cols = line.rstrip("\n").split("\t")
+                if len(cols) >= 7 and cols[0].isdigit():
+                    sample_rows.append({"ms": int(cols[0]), "part": cols[1], "pod": cols[2], "uid": cols[3],
+                                        "ready": cols[4] == "1", "deleting": cols[5] == "1", "starts": cols[6]})
+        part_restarts = compute_part_restarts(before_p, after_p, sample_rows)
+    except Exception as e:
+        problems.append(f"the upgrade audit part snapshots cannot be read: {e}")
+    if calls_skipped > 0:
+        problems.append(f"{calls_skipped} skipped request(s) during the upgrade audit (limit 0)")
+    if part_restarts:
+        for part, pr in part_restarts.items():
+            pr["phases"] = {}
+            pr["measured"] = True
+            missing_at = [w for w in ("before", "after") if not pr[w]]
+            if missing_at:
+                pr["measured"] = False
+                problems.append(f"not measured: part {part} was not found {' and '.join(missing_at)} the upgrade")
+            elif not pr["restarted"] and part in UPGRADE_MUST_RESTART:
+                pr["measured"] = False
+                problems.append(f"not measured: part {part} did not restart in this upgrade")
+            if pr["restarted"]:
+                if pr["stop_time_ms"] is None or pr["ready_time_ms"] is None:
+                    pr["measured"] = False
+                    problems.append(f"not measured: part {part} restarted but its stop/ready time was not recorded")
+                else:
+                    stop_ms, ready_ms = pr["stop_time_ms"], pr["ready_time_ms"]
+                    for path_name in UPGRADE_PART_PATHS[part]:
+                        if path_name == "console":
+                            # A replaced console cannot answer during its replacement: any attempt counts there.
+                            ok_times = [a["time"] for a in console_action_list if a["code"] == "401"]
+                            during_times = [a["time"] for a in console_action_list]
+                        else:
+                            ok_times = during_times = [r["ms"] for r in path_records
+                                                       if r["path"] == path_name and r["ok"] and r["ms"] is not None]
+                        ph = {"before": sum(1 for t in ok_times if t < stop_ms),
+                              "during": sum(1 for t in during_times if stop_ms <= t <= ready_ms),
+                              "after": sum(1 for t in ok_times if t > ready_ms)}
+                        pr["phases"][path_name] = ph
+                        for phase in ("before", "during", "after"):
+                            if ph[phase] == 0:
+                                pr["measured"] = False
+                                what = "attempted" if path_name == "console" and phase == "during" else "successful"
+                                problems.append(f"not measured: part {part} restarted ({iso_ms(stop_ms)} to {iso_ms(ready_ms)}) "
+                                                f"has no {what} {path_name} call {phase} its restart")
+            parts_out[part] = pr
+    # A cut call that falls into a guard restart cannot be excused.
+    g = parts_out.get("guard") or {}
+    if g.get("restarted") and g.get("stop_time_ms") is not None:
+        hit = [c for c in guard["not_verified"] if c["time_ms"] is not None
+               and c["time_ms"] + UPGRADE_REQUEST_TIMEOUT_MS >= g["stop_time_ms"]
+               and (g["ready_time_ms"] is None or c["time_ms"] <= g["ready_time_ms"])]
+        if hit:
+            problems.append(f"{len(hit)} MCP call(s) cut during the guard restart are not verified "
+                            f"({', '.join(c['hash'] for c in hit[:4])})")
+    # Point 6: every lost record names its part, path, dispatch time and the part that restarted at that time.
+    gateway_lost = []
+    if missing_hashes is not None and results_measured:
+        for h in sorted(missing_hashes):
+            if results.get(h) == 0:
+                continue
+            ms = int(times[h].timestamp() * 1000) if h in times else None
+            gateway_lost.append({"part": "gateway", "hash": h, "path": path_by_hash.get(h),
+                                 "time_ms": ms, "time": iso_ms(ms),
+                                 "result": results.get(h)})
+    def restarted_at(ms):
+        if ms is None or not parts_out:
+            return None
+        names = []
+        for p, pr in parts_out.items():
+            stop, ready = pr.get("stop_time_ms"), pr.get("ready_time_ms")
+            if pr.get("restarted") and stop is not None and stop <= ms and (ready is None or ms <= ready):
+                names.append(p if ready is not None else p + " (ready time unknown)")
+        return ", ".join(names) if names else None
+    for entry in gateway_lost + (guard.get("lost_calls") or []) + (console.get("lost_calls") or []):
+        entry["restarted_part"] = restarted_at(entry.get("time_ms"))
+    lost_records_list = gateway_lost + (guard.get("lost_calls") or []) + (console.get("lost_calls") or [])
+    # MCP sessions opened during the upgrade audit (each new session with its time).
+    mcp_sessions = []
+    try:
+        with open(mcp_sessions_path, encoding="utf-8") as f:
+            for line in f:
+                cols = line.rstrip("\n").split("\t")
+                if cols and cols[0].isdigit():
+                    mcp_sessions.append({"time_ms": int(cols[0]), "time": iso_ms(int(cols[0]))})
+    except Exception as e:
+        if mcp_sessions_path:
+            problems.append(f"the MCP session times cannot be read: {e}")
+    lost_by_part = {"gateway": lost_records, "guard": guard["lost"], "console": console["lost"]}
+    if lost_records:
+        problems.append(f"{lost_records} gateway audit record(s) lost during the upgrade")
+    if duplicate_ok is True and guard.get("duplicate_ok") is False:
+        duplicate_ok = False
+    if allow is True:
+        duplicate_rule = "duplicates allowed (ALLOW_DUPLICATES=1)"
+    elif allow is False:
+        duplicate_rule = "a duplicate record fails the upgrade audit (ALLOW_DUPLICATES=0)"
+    else:
+        duplicate_rule = "not measured (ALLOW_DUPLICATES was not recorded)"
+    ok = len(problems) == 0
+    return {
+        "measured": True,
+        "pass": ok,
+        "reason": "" if ok else "; ".join(problems),
+        "problems": problems,
+        "previous_version": previous_version,
+        "candidate_version": candidate_version,
+        "started": started,
+        "ended": ended,
+        "upgrade_started": upgrade_started,
+        "upgrade_ready": upgrade_ready,
+        "calls_sent": calls_sent,
+        "calls_skipped": calls_skipped,
+        "answered": answered,
+        "not_answered": not_answered,
+        "statuses": dict(sorted(statuses.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999)),
+        "by_path": by_path,
+        "dispatched_session_hashes": dispatched_hashes,
+        "records_stored": rows,
+        "records_distinct": distinct,
+        "missing_records": missing,
+        "lost_records": lost_records,
+        "not_connected_requests": not_connected_requests,
+        "not_connected_without_record": not_connected_without_record,
+        "unanswered_requests": unanswered_requests,
+        "unanswered_without_record": unanswered_without_record,
+        "duplicate_records": duplicate,
+        "duplicate_hashes": c["duplicate_hashes"],
+        "allow_duplicates": allow,
+        "duplicate_rule": duplicate_rule,
+        "duplicate_ok": duplicate_ok,
+        "count_confirmed": confirmed,
+        "count_error": count_error,
+        "query_errors": c["query_errors"],
+        "metrics_errors": c["metrics_errors"],
+        "exporter_drained": c["exporter_drained"],
+        "lost_by_part": lost_by_part,
+        "not_restarted": [p for p, pr in parts_out.items() if not pr["restarted"] and pr["before"] and pr["after"]],
+        "parts": {
+            "gateway": {**parts_out.get("gateway", {}), "lost": lost_records, "records_stored": rows,
+                        "records_distinct": distinct, "lost_calls": gateway_lost},
+            "guard": {**parts_out.get("guard", {}), **guard},
+            "console": {**parts_out.get("console", {}), **console},
+            "collector": parts_out.get("collector", {}),
+            "clickhouse": parts_out.get("clickhouse", {}),
+        },
+        "mcp_sessions": mcp_sessions,
+        "lost_records_list": lost_records_list,
+        "skipped_limit": 0,
+        "audit_gap_records": audit_gap_records,
+        "audit_gap_ok": gap_ok,
+        "audit_gap_problem": gap_problem,
+        "store_away_gap_records": store_away,
+    }
+
+
+def cmd_upgrade_gateway_calls_sql(args):
+    try:
+        print(upgrade_gateway_calls_sql(read_dispatched(args.dispatched), args.start, args.end, args.pad_seconds))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_upgrade_masking_ids_sql(args):
+    try:
+        print(upgrade_masking_ids_sql(args.start, args.end, args.pad_seconds))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_upgrade_console_times_sql(args):
+    try:
+        print(upgrade_console_times_sql(args.start, args.end, args.pad_seconds))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_upgrade_audit(args):
+    if args.not_measured is not None:
+        doc = {"measured": False, "pass": False,
+               "reason": "not measured: " + args.not_measured,
+               "previous_version": args.previous_version, "candidate_version": args.candidate_version,
+               "started": args.started, "ended": args.ended}
+        write_json(args.out, doc)
+        return
+    stats_rows = []
+    manifest_dir = os.path.dirname(os.path.abspath(args.stats)) if args.stats else ""
+    for cols in read_tsv(args.stats):
+        if len(cols) >= 2:
+            stats_rows.append((cols[0], resolve_path(cols[1], manifest_dir)))
+    doc = compute_upgrade_audit(stats_rows, args.sessions, args.counts, args.matched, args.gaps,
+                                args.masking, args.console_actions, args.console_records,
+                                args.allow_duplicates, args.previous_version, args.candidate_version,
+                                args.started, args.ended, args.upgrade_started, args.upgrade_ready,
+                                args.path_sessions, args.gateway_calls, args.masking_ids,
+                                args.parts_before, args.parts_after, args.part_samples, args.mcp_sessions, args.clock)
+    if args.claim_failed:
+        doc["measured"] = False
+        doc["pass"] = False
+        doc["reason"] = "not measured: " + args.claim_failed + (("; " + doc["reason"]) if doc.get("reason") else "")
+        doc["claim_failed"] = args.claim_failed
     write_json(args.out, doc)
 
 
@@ -1011,6 +2507,10 @@ def cmd_rollback(args):
                 phases[phase]["skipped_checks"].append(check)
             else:
                 phases[phase]["inconclusive_checks"].append(check)
+    extra_doc = {}
+    if args.extra:
+        with open(args.extra, encoding="utf-8") as f:
+            extra_doc = json.load(f)
     problems = []
     for phase in ROLLBACK_REQUIRED_CHECKS:
         if phase not in phases:
@@ -1026,6 +2526,14 @@ def cmd_rollback(args):
             problems.append(f"{phase} skipped: " + ", ".join(p["skipped_checks"]))
         if p["inconclusive_checks"]:
             problems.append(f"{phase} inconclusive: " + ", ".join(p["inconclusive_checks"]))
+    # The upgrade audit of a new report: measured false or failed fails the suite with its clear reason. Old reports
+    # have no upgrade_audit field; their reading side says "not measured".
+    ua = extra_doc.get("upgrade_audit")
+    if isinstance(ua, dict):
+        if ua.get("measured") is not True:
+            problems.append("upgrade_audit: " + str(ua.get("reason") or "not measured"))
+        elif ua.get("pass") is not True:
+            problems.append("upgrade_audit: " + str(ua.get("reason") or "the upgrade audit failed"))
     ok = len(problems) == 0
     doc = dict(meta)
     doc["suite"] = "rollback"
@@ -1033,12 +2541,10 @@ def cmd_rollback(args):
     doc["reason"] = "" if ok else "; ".join(problems)
     doc["phases"] = phases
     doc["checks"] = checks
-    if args.extra:
-        with open(args.extra, encoding="utf-8") as f:
-            extra = json.load(f)
-        doc.update(extra)
+    if extra_doc:
+        doc.update(extra_doc)
     # Only a completed check that found a specific incompatibility is a one-way change; a skipped rollback or an
-    # inconclusive check (for example a temporary query failure) is not.
+    # inconclusive check (for example a temporary ClickHouse query failure) is not.
     specific = [c for c in checks if c["passed"] is False and c["result"] == "failed" and c["check"] in ONE_WAY_CHECKS]
     one_way = None
     if specific:
@@ -1399,16 +2905,138 @@ def crds_snapshot():
             continue
         spec = item.get("spec") or {}
         raw = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
-        struct = json.dumps(strip_crd_docs(spec), sort_keys=True, separators=(",", ":")).encode()
+        stripped = strip_crd_docs(spec)
+        struct = json.dumps(stripped, sort_keys=True, separators=(",", ":")).encode()
         crds[name] = {"spec_sha256": hashlib.sha256(raw).hexdigest(),
-                      "structure_sha256": hashlib.sha256(struct).hexdigest()}
+                      "structure_sha256": hashlib.sha256(struct).hexdigest(),
+                      "structure": stripped}
     return {"crds": crds}
 
 
 def crd_entry(v):
     if isinstance(v, dict):
-        return v.get("spec_sha256", ""), v.get("structure_sha256", "")
-    return v, v  # old fixture format: one hash for both
+        return v.get("spec_sha256", ""), v.get("structure_sha256", ""), v.get("structure")
+    return v, v, None  # old fixture format: one hash for both
+
+
+def rule_parts(rule):
+    """Split a CEL rule on its top-level "||", outside quotes and brackets. [] when it has a top-level "?" (a ? b : c)."""
+    out, depth, quote, cur, i = [], 0, None, "", 0
+    while i < len(rule):
+        c = rule[i]
+        if quote:
+            cur += c
+            if c == "\\" and i + 1 < len(rule):
+                cur += rule[i + 1]; i += 1
+            elif c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c; cur += c
+        elif c in "([{":
+            depth += 1; cur += c
+        elif c in ")]}":
+            depth -= 1; cur += c
+        elif depth == 0 and c == "?":
+            return []
+        elif depth == 0 and rule.startswith("||", i):
+            out.append(cur.strip()); cur = ""; i += 1
+        else:
+            cur += c
+        i += 1
+    return out + [cur.strip()]
+
+
+def rule_ignores_old_objects(rule, old, new):
+    """True when the rule passes for every object that has no new field: one part is exactly !has(self.a.b), b is a new
+    optional field without a default, and each parent is required or has its own part !has(self.a)."""
+    parts = rule_parts(rule)
+    for part in parts:
+        m = re.fullmatch(r"!has\(self((?:\.[A-Za-z_][A-Za-z0-9_]*)+)\)", part)
+        if not m:
+            continue
+        names, o, n, ok = m[1][1:].split("."), old, new, True
+        for depth, name in enumerate(names[:-1], 1):
+            guarded = "!has(self." + ".".join(names[:depth]) + ")" in parts
+            if name not in (o.get("properties") or {}) or not (guarded or name in (o.get("required") or [])):
+                ok = False; break
+            o, n = o["properties"][name], (n.get("properties") or {}).get(name, {})
+        last = names[-1]
+        field = (n.get("properties") or {}).get(last)
+        if ok and field is not None and last not in (o.get("properties") or {}) \
+                and last not in (n.get("required") or []) and "default" not in field:
+            return True
+    return False
+
+
+def drop_new_rules(old, new):
+    """Return new without the added validation rules that cannot refuse an object of the old schema."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        out = {}
+        for k, v in new.items():
+            if k == "x-kubernetes-validations" and isinstance(v, list):
+                had = old.get(k) or []
+                kept = [x for x in v if x in had or not rule_ignores_old_objects(x.get("rule", ""), old, new)]
+                if kept or k in old:
+                    out[k] = kept
+            else:
+                out[k] = drop_new_rules(old[k], v) if k in old else v
+        return out
+    if isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
+        return [drop_new_rules(a, b) for a, b in zip(old, new)]
+    return new
+
+
+def structure_additions(before, after, path=""):
+    """Return (added_optional_field_paths, problem) for two stripped CRD specs.
+
+    The only structural change accepted is an added optional property in a schema's `properties` map, together with
+    added validation rules that cannot refuse an object of the old schema (drop_new_rules removes those before the
+    comparison). A removed field, a new required field, a changed type, a changed or removed old validation rule or
+    any other added or removed schema entry is refused with a one-line reason. Documentation texts are already
+    stripped from both specs."""
+    if before == after:
+        return [], None
+    if isinstance(before, dict) and isinstance(after, dict):
+        for key in sorted(set(before) - set(after)):
+            where = f"{path}/{key}" if path else key
+            return [], f"{where} was removed"
+        for key in sorted(set(after) - set(before)):
+            where = f"{path}/{key}" if path else key
+            return [], f"{where} was added"
+        added = []
+        for key in sorted(before):
+            here = f"{path}/{key}" if path else key
+            if key == "properties" and isinstance(before[key], dict) and isinstance(after[key], dict):
+                old_props, new_props = before[key], after[key]
+                for name in sorted(set(old_props) - set(new_props)):
+                    return [], f"{here}/{name} was removed"
+                required = after.get("required") if isinstance(after.get("required"), list) else []
+                for name in sorted(set(new_props) - set(old_props)):
+                    if name in required:
+                        return [], f"{here}/{name} is a new required field"
+                    added.append(f"{here}/{name}")
+                for name in sorted(set(old_props) & set(new_props)):
+                    sub_added, problem = structure_additions(old_props[name], new_props[name], f"{here}/{name}")
+                    if problem:
+                        return [], problem
+                    added.extend(sub_added)
+                continue
+            sub_added, problem = structure_additions(before[key], after[key], here)
+            if problem:
+                return [], problem
+            added.extend(sub_added)
+        return added, None
+    if isinstance(before, list) and isinstance(after, list):
+        if len(before) != len(after):
+            return [], f"{path} changed (list length {len(before)} -> {len(after)})"
+        added = []
+        for i, (a, b) in enumerate(zip(before, after)):
+            sub_added, problem = structure_additions(a, b, f"{path}[{i}]")
+            if problem:
+                return [], problem
+            added.extend(sub_added)
+        return added, None
+    return [], f"{path} changed type or value"
 
 
 def crds_check(before, after, expected=None):
@@ -1433,6 +3061,8 @@ def crds_check(before, after, expected=None):
                 if not (isinstance(v.get("spec_sha256"), str) and v.get("spec_sha256") and
                         isinstance(v.get("structure_sha256"), str) and v.get("structure_sha256")):
                     errors.append(f"{label} snapshot CRD {name} has no hashes")
+                if "structure" in v and not isinstance(v.get("structure"), dict):
+                    errors.append(f"{label} snapshot CRD {name} has an invalid structure")
             elif not (isinstance(v, str) and v):
                 errors.append(f"{label} snapshot CRD {name} has an invalid entry")
         return crds
@@ -1448,12 +3078,26 @@ def crds_check(before, after, expected=None):
     missing = sorted(k for k in b if k not in a)
     extra = sorted(k for k in a if k not in b)
     changed = sorted(k for k in b if k in a and crd_entry(b[k])[0] != crd_entry(a[k])[0])
-    structural = sorted(k for k in b if k in a and crd_entry(b[k])[1] != crd_entry(a[k])[1])
+    structural, optional_additions, optional_fields, reasons = [], [], {}, {}
+    for name in sorted(k for k in b if k in a and crd_entry(b[k])[1] != crd_entry(a[k])[1]):
+        old_spec, new_spec = crd_entry(b[name])[2], crd_entry(a[name])[2]
+        if isinstance(old_spec, dict) and isinstance(new_spec, dict):
+            added, problem = structure_additions(old_spec, drop_new_rules(old_spec, new_spec))
+            if problem is None:
+                optional_additions.append(name)
+                optional_fields[name] = added
+                continue
+            reasons[name] = problem
+        else:
+            reasons[name] = "only structure hashes are recorded and they differ"
+        structural.append(name)
     valid = not errors
     compatible = valid and not missing and not structural
     return {"valid": valid, "match": compatible, "compatible": compatible,
             "exact_match": valid and not missing and not extra and not changed,
             "missing": missing, "extra": extra, "changed": changed, "structural_changes": structural,
+            "optional_additions": optional_additions, "optional_fields": optional_fields,
+            "structural_reasons": reasons,
             "errors": errors, "error": "; ".join(errors),
             "expected_count": len(expected), "before_count": len(b), "after_count": len(a)}
 
@@ -1500,11 +3144,38 @@ def cmd_crds_check(args):
 # Restarts matching and collector drain helpers (used by test/restarts.sh and its tests).
 
 
-def restarts_match_sql(dispatched, ws, we):
-    """ClickHouse query for a window: join rows in the time range to the hashes of the requests actually dispatched.
-    Rows of any other session hash are counted as unrelated_rows and never counted as our records; per-hash counts
-    give matched rows/distinct, duplicate rows/hashes, and missing hashes (dispatched - matched distinct). The hash
-    list appears only twice (IN and NOT IN), so the query stays under ClickHouse's max_query_size for a window."""
+SQL_HASH_BLOCK = 4000
+
+
+def _check_window_times(ws, we):
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+", ws or ""):
+        raise ValueError(f"invalid window start {ws!r}")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+", we or ""):
+        raise ValueError(f"invalid window end {we!r}")
+
+
+def _check_pad(pad):
+    if isinstance(pad, bool) or not isinstance(pad, int) or pad < 0:
+        raise ValueError(f"invalid window pad {pad!r}")
+    return pad
+
+
+def _hash_window_where(ws, we, pad=0):
+    """The where clause for our call records: a wider window (pad seconds on both sides) around the host-clock
+    window, because record times use the cluster clock; our session hashes are unique per window."""
+    _check_window_times(ws, we)
+    pad = _check_pad(pad)
+    lo = "toDateTime64('" + ws + "', 9, 'UTC')"
+    hi = "toDateTime64('" + we + "', 9, 'UTC')"
+    if pad:
+        lo += f" - INTERVAL {pad} SECOND"
+        hi += f" + INTERVAL {pad} SECOND"
+    return ("Timestamp >= " + lo + " AND Timestamp <= " + hi + " AND LogAttributes['ambit.kind'] = '' "
+            "AND mapContains(LogAttributes, 'ambit.session.client') "
+            "AND LogAttributes['ambit.session.client'] != ''")
+
+
+def _validate_hashes(dispatched):
     hashes = []
     for h in dispatched:
         if not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{16}", h):
@@ -1513,39 +3184,232 @@ def restarts_match_sql(dispatched, ws, we):
     hashes = sorted(set(hashes))
     if not hashes:
         raise ValueError("no dispatched session hashes to match")
-    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+", ws):
-        raise ValueError(f"invalid window start {ws!r}")
-    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+", we):
-        raise ValueError(f"invalid window end {we!r}")
-    in_list = ",".join("'" + h + "'" for h in hashes)
-    where = ("Timestamp >= toDateTime64('" + ws + "', 9, 'UTC') AND Timestamp <= toDateTime64('" + we + "', 9, 'UTC') "
-             "AND LogAttributes['ambit.kind'] = '' AND mapContains(LogAttributes, 'ambit.session.client') "
-             "AND LogAttributes['ambit.session.client'] != ''")
-    matched = ("SELECT sum(c) AS matched_rows, count() AS matched_distinct, sum(c - 1) AS duplicate_rows, "
-               "countIf(c > 1) AS duplicate_hashes, 0 AS unrelated_rows FROM ("
-               "SELECT LogAttributes['ambit.session.client'] AS h, count() AS c FROM otel.otel_logs "
-               "WHERE " + where + " AND LogAttributes['ambit.session.client'] IN (" + in_list + ") GROUP BY h)")
-    unrelated = ("SELECT 0 AS matched_rows, 0 AS matched_distinct, 0 AS duplicate_rows, 0 AS duplicate_hashes, "
-                 "count() AS unrelated_rows FROM otel.otel_logs WHERE " + where +
-                 " AND LogAttributes['ambit.session.client'] NOT IN (" + in_list + ")")
-    return ("SELECT sum(matched_rows) AS matched_rows, sum(matched_distinct) AS matched_distinct, "
-            "sum(duplicate_rows) AS duplicate_rows, sum(duplicate_hashes) AS duplicate_hashes, "
-            "sum(unrelated_rows) AS unrelated_rows FROM (" + matched + " UNION ALL " + unrelated + ")")
+    return hashes
+
+
+def _blocks(hashes, n=SQL_HASH_BLOCK):
+    for i in range(0, len(hashes), n):
+        yield hashes[i:i + n]
+
+
+def restarts_match_sql(dispatched, ws, we, pad=0):
+    """ClickHouse multi-query script for a window, sent to clickhouse-client on stdin (no hash ever goes into a
+    command argument). The hashes are split into blocks (at most SQL_HASH_BLOCK per statement, so every statement is
+    far below Linux's 128 KiB argument limit and ClickHouse's max_query_size) and a final statement counts all
+    nonempty-session rows of the window; unrelated_rows = total_nonempty - matched_rows. Rows of any other session
+    hash are never counted as our records; per-hash counts give matched rows/distinct, duplicate rows/hashes.
+    Each statement prints one TSV row: 'block', matched_rows, matched_distinct, duplicate_rows, duplicate_hashes, 0;
+    the last prints 'total', 0, 0, 0, 0, total_nonempty."""
+    hashes = _validate_hashes(dispatched)
+    where = _hash_window_where(ws, we, pad)
+    stmts = []
+    for block in _blocks(hashes):
+        in_list = ",".join("'" + h + "'" for h in block)
+        stmts.append("SELECT 'block', ifNull(sum(c), 0), count(), ifNull(sum(c - 1), 0), countIf(c > 1), 0 FROM ("
+                     "SELECT LogAttributes['ambit.session.client'] AS h, count() AS c FROM otel.otel_logs "
+                     "WHERE " + where + " AND LogAttributes['ambit.session.client'] IN (" + in_list + ") GROUP BY h)")
+    stmts.append("SELECT 'total', 0, 0, 0, 0, count() FROM otel.otel_logs WHERE " + where)
+    return ";\n".join(stmts) + "\n"
+
+
+def parse_match_rows(text):
+    """Aggregate the block/total rows of restarts_match_sql; returns the same keys as the old single row plus
+    total_nonempty_rows and blocks."""
+    matched_rows = matched_distinct = duplicate_rows = duplicate_hashes = 0
+    total_nonempty = None
+    blocks = 0
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        cols = line.split("\t")
+        if len(cols) < 6 or cols[0] not in ("block", "total") or not all(c.strip().isdigit() for c in cols[1:6]):
+            raise ValueError(f"unexpected ClickHouse match row: {line!r}")
+        vals = [int(c) for c in cols[1:6]]
+        if cols[0] == "block":
+            blocks += 1
+            matched_rows += vals[0]
+            matched_distinct += vals[1]
+            duplicate_rows += vals[2]
+            duplicate_hashes += vals[3]
+        else:
+            if total_nonempty is not None:
+                raise ValueError("more than one total row in the ClickHouse match result")
+            total_nonempty = vals[4]
+    if total_nonempty is None:
+        raise ValueError("the ClickHouse match result has no total row")
+    return {"matched_rows": matched_rows, "matched_distinct": matched_distinct,
+            "duplicate_rows": duplicate_rows, "duplicate_hashes": duplicate_hashes,
+            "unrelated_rows": max(0, total_nonempty - matched_rows),
+            "total_nonempty_rows": total_nonempty, "blocks": blocks}
+
 
 def parse_match_line(text):
-    parts = (text or "").strip().split("\t")
-    if len(parts) < 5 or not all(p.strip().isdigit() for p in parts[:5]):
-        raise ValueError(f"unexpected ClickHouse match row: {text!r}")
-    keys = ("matched_rows", "matched_distinct", "duplicate_rows", "duplicate_hashes", "unrelated_rows")
-    return {k: int(parts[i]) for i, k in enumerate(keys)}
+    """Parse the match result: the current block/total rows, or an old single row of five numbers."""
+    t = (text or "").strip()
+    parts = t.split("\t")
+    if t and len(parts) == 5 and all(p.strip().isdigit() for p in parts):
+        keys = ("matched_rows", "matched_distinct", "duplicate_rows", "duplicate_hashes", "unrelated_rows")
+        return {k: int(parts[i]) for i, k in enumerate(keys)}
+    return parse_match_rows(t)
+
+
+def read_dispatched(path):
+    """Read the session file of a window (hash, or hash TAB dispatch-time TAB result). Returns the hashes."""
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                out.append(line.split()[0])
+    return out
+
+
+def restarts_matched_sql(dispatched, ws, we, pad=0):
+    """ClickHouse multi-query script for the distinct dispatched hashes that have a call record in the window; sent on
+    stdin, in blocks so no hash goes into a command argument or exceeds max_query_size. Each block prints
+    'block' TAB hash rows; the final statement prints 'done'."""
+    hashes = _validate_hashes(dispatched)
+    where = _hash_window_where(ws, we, pad)
+    stmts = []
+    for block in _blocks(hashes):
+        in_list = ",".join("'" + h + "'" for h in block)
+        stmts.append("SELECT 'block', LogAttributes['ambit.session.client'] AS h FROM otel.otel_logs "
+                     "WHERE " + where + " AND LogAttributes['ambit.session.client'] IN (" + in_list + ") "
+                     "GROUP BY h")
+    stmts.append("SELECT 'done', ''")
+    return ";\n".join(stmts) + "\n"
+
+
+def parse_matched_output(text):
+    hashes = set()
+    done = False
+    for line in (text or "").splitlines():
+        line = line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        cols = line.split("\t")
+        kind = cols[0].strip()
+        if kind == "block":
+            if len(cols) < 2 or not re.fullmatch(r"[0-9a-f]{16}", cols[1].strip()):
+                raise ValueError(f"unexpected matched hash row {line!r}")
+            hashes.add(cols[1].strip())
+        elif kind == "done":
+            done = True
+        else:
+            raise ValueError(f"unexpected matched hash row {line!r}")
+    if not done:
+        raise ValueError("the matched hash result has no done row")
+    return sorted(hashes)
+
+
+def restarts_gaps_sql(ws, we, pad=0):
+    """ClickHouse query for the audit-gap records (one per ambit.gap.id) whose time range overlaps the window,
+    widened by pad seconds on both sides like the matched-record queries when the host and cluster clocks differ."""
+    _check_window_times(ws, we)
+    pad = _check_pad(pad)
+    lo = "toDateTime64('" + ws + "', 9, 'UTC')"
+    hi = "toDateTime64('" + we + "', 9, 'UTC')"
+    if pad:
+        lo += f" - INTERVAL {pad} SECOND"
+        hi += f" + INTERVAL {pad} SECOND"
+    return ("SELECT LogAttributes['ambit.gap.id'] AS gap_id, any(LogAttributes['ambit.gap.part']) AS part, "
+            "any(LogAttributes['ambit.gap.reason']) AS reason, any(LogAttributes['ambit.gap.from']) AS gap_from, "
+            "any(LogAttributes['ambit.gap.to']) AS gap_to, min(Timestamp) AS ts FROM otel.otel_logs "
+            "WHERE LogAttributes['ambit.kind'] = 'audit-gap' "
+            "AND Timestamp >= " + lo + " "
+            "AND parseDateTime64BestEffortOrZero(LogAttributes['ambit.gap.from']) <= " + hi + " "
+            "GROUP BY LogAttributes['ambit.gap.id'] ORDER BY ts")
+
+
+def parse_gaps_output(text):
+    out = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        cols = line.split("\t")
+        if len(cols) < 6:
+            raise ValueError(f"unexpected audit-gap row: {line!r}")
+        out.append({"id": cols[0], "part": cols[1], "reason": cols[2], "from": cols[3], "to": cols[4],
+                    "timestamp": cols[5]})
+    return out
+
+
+CONSOLE_REFUSAL_WHERE = ("LogAttributes['ambit.kind'] = 'refusal' AND LogAttributes['ambit.refusal.area'] = 'console-api' "
+                         "AND LogAttributes['ambit.refusal'] = 'not-signed-in' "
+                         "AND LogAttributes['ambit.refusal.route'] = 'GET /api/keys' "
+                         "AND LogAttributes['ambit.refusal.status'] = '401'")
+
+
+def restarts_console_sql(ws, we, pad=0):
+    """ClickHouse query for the console refusal records our small console load produces (one per answered 401),
+    widened by pad seconds on both sides like the other queries when the host and cluster clocks differ."""
+    _check_window_times(ws, we)
+    pad = _check_pad(pad)
+    lo = "toDateTime64('" + ws + "', 9, 'UTC')"
+    hi = "toDateTime64('" + we + "', 9, 'UTC')"
+    if pad:
+        lo += f" - INTERVAL {pad} SECOND"
+        hi += f" + INTERVAL {pad} SECOND"
+    return ("SELECT count() AS records, sum(toUInt32OrZero(LogAttributes['ambit.refusal.suppressed'])) AS suppressed "
+            "FROM otel.otel_logs WHERE " + CONSOLE_REFUSAL_WHERE +
+            " AND Timestamp >= " + lo + " AND Timestamp <= " + hi)
+
+
+def restarts_masking_sql(ws, we, pad=0):
+    """ClickHouse query for the guard masking records of the upgrade audit: rows and distinct call IDs for the
+    crm_get_rows calls that the guard masked (one masking record per completed MCP call)."""
+    where = _hash_window_where(ws, we, pad).split(" AND LogAttributes['ambit.kind'] = ''")[0]
+    return ("SELECT count(), uniqExact(LogAttributes['ambit.call_id']) FROM otel.otel_logs WHERE " + where +
+            " AND LogAttributes['ambit.kind'] = 'masking' AND LogAttributes['mcp.target'] = 'crm'")
+
+
+def upgrade_gateway_calls_sql(dispatched, ws, we, pad=0):
+    """Multi-query script on stdin: gateway call ID and row count for each dispatched MCP hash in the window."""
+    hashes = _validate_hashes(dispatched)
+    where = _hash_window_where(ws, we, pad)
+    stmts = []
+    for block in _blocks(hashes):
+        in_list = ",".join("'" + h + "'" for h in block)
+        stmts.append("SELECT 'block', LogAttributes['ambit.session.client'] AS h, LogAttributes['ambit.call_id'] AS cid, count() "
+                     "FROM otel.otel_logs WHERE " + where + " AND LogAttributes['ambit.session.client'] IN (" + in_list + ") "
+                     "GROUP BY h, cid ORDER BY h, cid")
+    stmts.append("SELECT 'done', '', '', 0")
+    return ";\n".join(stmts) + "\n"
+
+
+def upgrade_masking_ids_sql(ws, we, pad=0):
+    """Query: guard masking record count for each ambit.call_id of crm calls in the window."""
+    _check_window_times(ws, we)
+    pad = _check_pad(pad)
+    lo = "toDateTime64('" + ws + "', 9, 'UTC')"
+    hi = "toDateTime64('" + we + "', 9, 'UTC')"
+    if pad:
+        lo += f" - INTERVAL {pad} SECOND"
+        hi += f" + INTERVAL {pad} SECOND"
+    return ("SELECT 'row', LogAttributes['ambit.call_id'] AS id, count() FROM otel.otel_logs "
+            "WHERE LogAttributes['ambit.kind'] = 'masking' AND LogAttributes['mcp.target'] = 'crm' "
+            "AND LogAttributes['ambit.call_id'] != '' AND Timestamp >= " + lo + " AND Timestamp <= " + hi +
+            " GROUP BY id ORDER BY id;\nSELECT 'done', '', 0")
+
+
+def parse_console_output(text):
+    line = (text or "").strip().splitlines()
+    if not line:
+        raise ValueError("empty console record result")
+    cols = line[-1].strip().split("\t")
+    if len(cols) < 2 or not cols[0].isdigit() or not cols[1].isdigit():
+        raise ValueError(f"unexpected console record row: {line[-1]!r}")
+    return {"records": int(cols[0]), "suppressed": int(cols[1])}
 
 
 def collector_drained(metrics_text):
-    """Read the collector's internal Prometheus metrics: the clickhouse exporter is drained when its retry/sending
-    queue and its in-flight export requests (including retry backoff) are both 0. Returns a dict with available,
-    drained, queue_size, in_flight_requests."""
-    queue = None
-    inflight = None
+    """Read the internal Prometheus metrics of every collector pod: the clickhouse exporter is drained when the
+    retry/sending queue and the in-flight export requests (including retry backoff) are 0 on every pod. Returns a
+    dict with available, drained, queue_size and in_flight_requests (the largest of the pods)."""
+    queues = []
+    inflights = []
     for line in (metrics_text or "").splitlines():
         if not line or line.startswith("#"):
             continue
@@ -1561,22 +3425,88 @@ def collector_drained(metrics_text):
         except ValueError:
             continue
         if parts[0].startswith("otelcol_exporter_queue_size"):
-            queue = value
+            queues.append(value)
         elif parts[0].startswith("otelcol_exporter_in_flight_requests"):
-            inflight = value
-    available = queue is not None and inflight is not None
-    drained = available and queue <= 0 and inflight <= 0
-    return {"available": available, "drained": drained, "queue_size": queue,
-            "in_flight_requests": inflight}
+            inflights.append(value)
+    available = bool(queues) and bool(inflights)
+    drained = available and all(v <= 0 for v in queues) and all(v <= 0 for v in inflights)
+    return {"available": available, "drained": drained,
+            "queue_size": max(queues) if queues else None,
+            "in_flight_requests": max(inflights) if inflights else None}
 
 
 def cmd_restarts_match_sql(args):
     try:
-        dispatched = [line.strip() for line in open(args.dispatched, encoding="utf-8") if line.strip()]
-        print(restarts_match_sql(dispatched, args.start, args.end))
+        print(restarts_match_sql(read_dispatched(args.dispatched), args.start, args.end, args.pad_seconds))
     except Exception as e:
         print(str(e), file=sys.stderr)
         sys.exit(2)
+
+
+def cmd_restarts_matched_sql(args):
+    try:
+        print(restarts_matched_sql(read_dispatched(args.dispatched), args.start, args.end, args.pad_seconds))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_restarts_matched_parse(args):
+    wid = args.wid.replace("\t", " ").replace("\n", " ")
+    try:
+        rows = ["%s\tok" % wid]
+        for h in parse_matched_output(open(args.file, encoding="utf-8").read()):
+            rows.append("%s\thash\t%s" % (wid, h))
+        print("\n".join(rows))
+    except Exception as e:
+        print("%s\terror\t%s" % (wid, str(e).replace("\t", " ").replace("\n", " ")))
+
+
+def cmd_restarts_gaps_sql(args):
+    try:
+        print(restarts_gaps_sql(args.start, args.end, args.pad_seconds))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_restarts_gaps_parse(args):
+    wid = args.wid.replace("\t", " ").replace("\n", " ")
+    try:
+        gaps = parse_gaps_output(open(args.file, encoding="utf-8").read())
+        rows = ["%s\tok" % wid]
+        for g in gaps:
+            vals = [g["id"], g["part"], g["reason"], g["from"], g["to"], g["timestamp"]]
+            vals = [str(v).replace("\t", " ").replace("\n", " ") for v in vals]
+            rows.append("%s\tgap\t%s" % (wid, "\t".join(vals)))
+        print("\n".join(rows))
+    except Exception as e:
+        print("%s\terror\t%s" % (wid, str(e).replace("\t", " ").replace("\n", " ")))
+
+
+def cmd_restarts_masking_sql(args):
+    try:
+        print(restarts_masking_sql(args.start, args.end, args.pad_seconds))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_restarts_console_sql(args):
+    try:
+        print(restarts_console_sql(args.start, args.end, args.pad_seconds))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_restarts_console_parse(args):
+    wid = args.wid.replace("\t", " ").replace("\n", " ")
+    try:
+        c = parse_console_output(open(args.file, encoding="utf-8").read())
+        print("%s\tok\t%d\t%d" % (wid, c["records"], c["suppressed"]))
+    except Exception as e:
+        print("%s\terror\t%s" % (wid, str(e).replace("\t", " ").replace("\n", " ")))
 
 
 def cmd_restarts_match_parse(args):
@@ -1637,6 +3567,10 @@ def main():
     pr.add_argument("--stats", required=True)
     pr.add_argument("--counts", required=True)
     pr.add_argument("--hashes", default="")
+    pr.add_argument("--gaps", default="", help="TSV of per-window audit-gap query results (wid ok / wid gap ... / wid error ...)")
+    pr.add_argument("--matched", default="", help="TSV of per-window matched hash lists (wid ok / wid hash H / wid error ...)")
+    pr.add_argument("--console", default="", help="TSV of per-window console refusal record counts (wid ok records suppressed)")
+    pr.add_argument("--settle", default="", help="TSV of the seconds each window needed to settle (wid seconds confirmed)")
     pr.add_argument("--meta", required=True)
     pr.add_argument("--out", required=True)
     pr.set_defaults(func=cmd_restarts)
@@ -1684,15 +3618,102 @@ def main():
     prm.add_argument("--dispatched", required=True)
     prm.add_argument("--start", required=True)
     prm.add_argument("--end", required=True)
+    prm.add_argument("--pad-seconds", type=int, default=0, help="widen the time window by this many seconds on both sides")
     prm.set_defaults(func=cmd_restarts_match_sql)
 
     prp = sub.add_parser("restarts-match-parse", help="parse the ClickHouse match result row")
     prp.add_argument("--file", required=True)
     prp.set_defaults(func=cmd_restarts_match_parse)
 
+    pmm = sub.add_parser("restarts-matched-sql", help="print the ClickHouse query for distinct matched hashes of the dispatched set")
+    pmm.add_argument("--dispatched", required=True)
+    pmm.add_argument("--start", required=True)
+    pmm.add_argument("--end", required=True)
+    pmm.add_argument("--pad-seconds", type=int, default=0, help="widen the time window by this many seconds on both sides")
+    pmm.set_defaults(func=cmd_restarts_matched_sql)
+
+    pmp = sub.add_parser("restarts-matched-parse", help="parse the matched hash lines into wid ok / wid hash rows")
+    pmp.add_argument("--wid", required=True)
+    pmp.add_argument("--file", required=True)
+    pmp.set_defaults(func=cmd_restarts_matched_parse)
+
+    pgs = sub.add_parser("restarts-gaps-sql", help="print the ClickHouse query for audit-gap records overlapping a window")
+    pgs.add_argument("--start", required=True)
+    pgs.add_argument("--end", required=True)
+    pgs.add_argument("--pad-seconds", type=int, default=0)
+    pgs.set_defaults(func=cmd_restarts_gaps_sql)
+
+    pgp = sub.add_parser("restarts-gaps-parse", help="parse audit-gap rows into wid ok / wid gap rows")
+    pgp.add_argument("--wid", required=True)
+    pgp.add_argument("--file", required=True)
+    pgp.set_defaults(func=cmd_restarts_gaps_parse)
+
+    pcs = sub.add_parser("restarts-console-sql", help="print the ClickHouse query for console refusal records of the console load")
+    pcs.add_argument("--start", required=True)
+    pcs.add_argument("--end", required=True)
+    pcs.add_argument("--pad-seconds", type=int, default=0)
+    pcs.set_defaults(func=cmd_restarts_console_sql)
+
+    pms = sub.add_parser("restarts-masking-sql", help="print the ClickHouse query for guard masking records of the upgrade audit")
+    pms.add_argument("--start", required=True)
+    pms.add_argument("--end", required=True)
+    pms.add_argument("--pad-seconds", type=int, default=0)
+    pms.set_defaults(func=cmd_restarts_masking_sql)
+
+    pcp = sub.add_parser("restarts-console-parse", help="parse the console refusal count row into wid ok records suppressed")
+    pcp.add_argument("--wid", required=True)
+    pcp.add_argument("--file", required=True)
+    pcp.set_defaults(func=cmd_restarts_console_parse)
+
     pcd = sub.add_parser("collector-drain", help="read collector exporter queue and in-flight metrics")
     pcd.add_argument("--file", required=True)
     pcd.set_defaults(func=cmd_collector_drain)
+
+    pgc = sub.add_parser("upgrade-gateway-calls-sql", help="print the ClickHouse script for gateway call IDs of MCP hashes")
+    pgc.add_argument("--dispatched", required=True)
+    pgc.add_argument("--start", required=True)
+    pgc.add_argument("--end", required=True)
+    pgc.add_argument("--pad-seconds", type=int, default=0)
+    pgc.set_defaults(func=cmd_upgrade_gateway_calls_sql)
+    pmi = sub.add_parser("upgrade-masking-ids-sql", help="print the ClickHouse query for guard masking counts per call ID")
+    pmi.add_argument("--start", required=True)
+    pmi.add_argument("--end", required=True)
+    pmi.add_argument("--pad-seconds", type=int, default=0)
+    pmi.set_defaults(func=cmd_upgrade_masking_ids_sql)
+    pct = sub.add_parser("upgrade-console-times-sql", help="print the ClickHouse query for console refusal record times")
+    pct.add_argument("--start", required=True)
+    pct.add_argument("--end", required=True)
+    pct.add_argument("--pad-seconds", type=int, default=0)
+    pct.set_defaults(func=cmd_upgrade_console_times_sql)
+
+    pua = sub.add_parser("upgrade-audit", help="build upgrade_audit for rollback.json from the load and ClickHouse results")
+    pua.add_argument("--stats", default="", help="TSV rows: path and load stats JSON file")
+    pua.add_argument("--sessions", default="")
+    pua.add_argument("--path-sessions", default="")
+    pua.add_argument("--parts-before", default="")
+    pua.add_argument("--parts-after", default="")
+    pua.add_argument("--part-samples", default="")
+    pua.add_argument("--mcp-sessions", default="")
+    pua.add_argument("--gateway-calls", default="")
+    pua.add_argument("--masking-ids", default="")
+    pua.add_argument("--counts", default="")
+    pua.add_argument("--matched", default="")
+    pua.add_argument("--gaps", default="")
+    pua.add_argument("--masking", default="")
+    pua.add_argument("--console-actions", default="")
+    pua.add_argument("--console-records", default="")
+    pua.add_argument("--clock")
+    pua.add_argument("--allow-duplicates", default="1")
+    pua.add_argument("--previous-version", default="")
+    pua.add_argument("--candidate-version", default="")
+    pua.add_argument("--started", default="")
+    pua.add_argument("--ended", default="")
+    pua.add_argument("--upgrade-started", default="")
+    pua.add_argument("--upgrade-ready", default="")
+    pua.add_argument("--not-measured", default=None, help="write measured=false with this reason instead")
+    pua.add_argument("--claim-failed", default="", help="compute the numbers, then mark the claim not measured for this reason")
+    pua.add_argument("--out", required=True)
+    pua.set_defaults(func=cmd_upgrade_audit)
 
     args = ap.parse_args()
     args.func(args)

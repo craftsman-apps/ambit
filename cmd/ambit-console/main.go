@@ -415,7 +415,9 @@ func run(ctx context.Context) error {
 			}()
 			go func() { <-ctx.Done(); bsrv.Close() }()
 			slog.Info("token broker ready", "grants", gns)
-			reader = &console.ToolReader{Conns: conns, Namespace: ns, Keys: keySvc, List: controller.ListToolsAt, TTL: 10 * time.Minute}
+			reader = &console.ToolReader{Conns: conns, Namespace: ns, Keys: keySvc, List: controller.ListToolsAt,
+				// Less than the controller's refresh time, which counts from the start of a read: the next read must not get this answer again.
+				TTL: 9 * time.Minute}
 			tsrv := &http.Server{Addr: ":8083", Handler: reader.Handler(), ReadHeaderTimeout: 10 * time.Second}
 			go func() {
 				if err := tsrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -461,6 +463,9 @@ func run(ctx context.Context) error {
 		}
 		audit = console.OpenAudit(console.ClickHouse{Addr: addr, User: os.Getenv("AMBIT_CLICKHOUSE_USER"),
 			Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE"), Password: pw, TLS: tlsc})
+		audit.DedupAllowed = func(ctx context.Context) (bool, error) {
+			return console.CollectorReadyForDedup(ctx, kube, ns)
+		}
 		audit.AgentOwners = keySvc.AgentOwners
 		audit.KeyAgents = keySvc.AgentKeyPrefixes
 		audit.CaptureKeys = captureKeys
@@ -533,6 +538,9 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("AMBIT_OTLP_ENDPOINT: %w", err)
 		}
 		defer appAudit.Close() // sends what is queued, within 5 seconds
+		_, externalStore := os.LookupEnv("AMBIT_CLICKHOUSE_PASSWORD")
+		// The times in which audit records can be missing.
+		go (&console.AuditGaps{Kube: kube, Client: objects, Namespace: ns, BundledStore: !externalStore, Deliver: appAudit.Deliver}).Run(ctx)
 	}
 	// Expiry and erasure of capture: they need the capture tables, so they run with evidence. A proof record also goes to otel_logs.
 	var captureErase *console.CaptureErase
@@ -590,17 +598,6 @@ func run(ctx context.Context) error {
 		}
 		captureWindows.Record = captureConsole.RecordStart // the start is on record before the window exists
 	}
-	if appAudit != nil || notifier != nil || captureSettings.Enabled {
-		// ambit_capture_window_fill_ratio and ambit_capture_lost_calls (AmbitCaptureWindowNearLimit, AmbitCaptureCallsLost),
-		// ambit_console_audit_send_failures_total (AmbitConsoleAuditSendFailed) and ambit_console_notify_total (AmbitConsoleNotifyFailing).
-		msrv := &http.Server{Addr: ":8084", Handler: promhttp.Handler(), ReadHeaderTimeout: 10 * time.Second}
-		go func() {
-			if err := msrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("metrics listener stopped", "err", err)
-			}
-		}()
-		go func() { <-ctx.Done(); msrv.Close() }()
-	}
 	var budgets *console.Budgets
 	if addr := os.Getenv("AMBIT_VALKEY_ADDR"); addr != "" {
 		tlsc, err := console.TLSConfig(os.Getenv("AMBIT_VALKEY_TLS") == "true", os.Getenv("AMBIT_VALKEY_CA"))
@@ -613,9 +610,41 @@ func run(ctx context.Context) error {
 		if valkeyPassword != "" {
 			vk.Username, vk.Password = "default", valkeyPassword
 		}
-		budgets = &console.Budgets{Client: objects, Namespace: ns, Valkey: vk}
+		budgets = &console.Budgets{Client: objects, Namespace: ns, Valkey: vk, Bundled: valkeyPassword != ""}
+		go budgets.Run(ctx)
+	}
+	if appAudit != nil || notifier != nil || captureSettings.Enabled || budgets != nil {
+		// ambit_capture_window_fill_ratio and ambit_capture_lost_calls (AmbitCaptureWindowNearLimit, AmbitCaptureCallsLost),
+		// ambit_console_audit_send_failures_total (AmbitConsoleAuditSendFailed), ambit_console_notify_total (AmbitConsoleNotifyFailing),
+		// and the budget metrics ambit_budget_used_ratio and ambit_budget_store_write_ok (AmbitBudgetReached, AmbitBudgetStoreWriteFailing).
+		msrv := &http.Server{Addr: ":8084", Handler: promhttp.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			if err := msrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("metrics listener stopped", "err", err)
+			}
+		}()
+		go func() { <-ctx.Done(); msrv.Close() }()
+	}
+	if budgets != nil {
+		go (&console.BudgetAlerts{Client: objects, Namespace: ns, Valkey: budgets.Valkey, Notify: notifier}).Run(ctx)
 	}
 	keySvc.Sessions = auth.Sessions // a hold ends the console sessions of the address
+	if bootstrapAdmin {
+		// A new password (ambit admin reset-password) reaches Dex within seconds, without a restart. A change after the
+		// start ends the console sessions of the bootstrap admin and is recorded in the History of the keys.
+		changed := func() {
+			ended := auth.Sessions.RevokeUser(console.BootstrapEmail)
+			slog.Info("bootstrap admin password changed", "sessions_ended", ended)
+			if err := keySvc.RecordFor(context.WithoutCancel(ctx), "ambit-console", "admin-password-changed", console.BootstrapEmail, ""); err != nil {
+				slog.Error("record the change of the bootstrap admin password", "err", err)
+			}
+		}
+		if keys.Admin.Fresh { // set while the console was not running: no console has applied it before
+			changed()
+		}
+		go console.WatchAdmin(ctx, kube, api.NewDexClient(conn), ns, keys.Admin, 10*time.Second,
+			func(err error) { slog.Error("bootstrap admin password not applied", "err", err) }, changed)
+	}
 	// One password step for capture and for the people decisions (L-2): one failure counter per 5 minutes, not two.
 	var passwordStep *console.PasswordStep
 	if bootstrapAdmin {
@@ -684,7 +713,7 @@ func run(ctx context.Context) error {
 		testCalls = &console.TestCalls{Gateway: gw}
 	}
 	srv := &http.Server{Addr: ":8080", Handler: console.NewServer(auth, web.FS(), loginOpts,
-		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, OwnSecrets: v1.ParseOwnSecrets(os.Getenv("AMBIT_OWN_SECRETS")), Erase: captureErase, Capture: captureConsole, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, People: people, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
+		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), OAuthGrantDays: envInt("AMBIT_OAUTH_MAX_GRANT_DAYS", 0), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, OwnSecrets: v1.ParseOwnSecrets(os.Getenv("AMBIT_OWN_SECRETS")), Erase: captureErase, Capture: captureConsole, Erased: captureKeys, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, People: people, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
 			Groups: groupStore, Approvers: approverStore, Keys: keySvc, TestCalls: testCalls, LLMURL: os.Getenv("AMBIT_LLM_URL"), MCPURL: os.Getenv("AMBIT_MCP_URL")}), ReadHeaderTimeout: 10 * time.Second}
 	shutDone := make(chan struct{})
 	go func() {

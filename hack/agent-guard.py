@@ -199,6 +199,10 @@ def check_segment(seg, full, depth, known, inherit=None, shells=None):
                     words[0:1] = [expand(x, known) for x in shlex.split(words[0])]
             elif a in ("-k", "-s", "-u", "-n", "-t", "-w") and w in ("timeout", "sudo", "nice", "flock"):
                 words and words.pop(0)  # the value of an option
+            elif w == "lockf" and re.fullmatch(r"-[knsw]*(?:t.*)?", a):
+                # lockf's flags -k, -n, -s and -w take no value; -t takes the timeout (the next word when it stands alone)
+                if a.endswith("t") and words:
+                    words.pop(0)
         if w in ("timeout", "lockf", "flock") and words:
             words.pop(0)  # the duration or the lock file
     for k in unset:

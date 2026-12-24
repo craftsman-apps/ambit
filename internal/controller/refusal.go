@@ -29,6 +29,8 @@ import (
 //	address-held     the address waits for an admin's decision (ambit-offboarded, key held)
 //	agent-stopped    the agent or grant is on the stop list
 //	source-range     the agent key may not be used from this address
+//	mcp-version      the request declares an MCP version the gateway does not speak (charts/ambit/templates/mcp.yaml)
+//	event-stream     the request asks for an open event stream (GET, or subscriptions/listen), which the gateway does not offer
 //	unknown-name     the server or tool name does not resolve, and the call is refused like a denied tool
 //	agent-scope      the agent's credential does not list the server or tool
 //	console-test     a console test key outside its one target
@@ -42,7 +44,7 @@ const (
 )
 
 // RefusalCodes are the codes of ambit.refusal: the Audit filter takes one of them.
-var RefusalCodes = []string{"invalid-key", "no-credentials", "offboarded", "address-held", "agent-stopped", "source-range", "unknown-name", "agent-scope", "console-test", "no-rule", "unpriced-model", "denied"}
+var RefusalCodes = []string{"invalid-key", "no-credentials", "offboarded", "address-held", "agent-stopped", "source-range", "mcp-version", "event-stream", "unknown-name", "agent-scope", "console-test", "no-rule", "unpriced-model", "denied"}
 
 // RefusalHosts are the host names whose 401 and 403 answers are the gateway's own refusals: the LLM host, the MCP host and
 // the front door's. The console, its sign-in and the test identity provider share the Gateway and answer 401 and 403 too;
@@ -222,6 +224,11 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 		}
 	}
 	add(refused+" && "+mcp+" && !("+identity.SourceRanges+")", "source-range")
+	// The chart's policy ambit-mcp-version answers these itself and names the reason in a header of its answer. Only an answer
+	// of the chart's policy counts: it has no proxy.error, and an error answer of an MCP server has one.
+	for _, code := range []string{"mcp-version", "event-stream"} {
+		add("response.code in [400, 405] && "+mcp+` && !(proxy != null && has(proxy.error) && proxy.error != null) && "x-ambit-refusal" in response.headers && response.headers["x-ambit-refusal"] == `+strconv.Quote(code), code)
+	}
 	if in.Hosts.ServicesOff {
 		// A valid key of a service account is refused because service accounts are off: not an AccessRule decision.
 		add(hot+" && ("+identity.ValidKey+") && apiKey.email.endsWith("+strconv.Quote(identity.ServiceDomain)+")", "denied")

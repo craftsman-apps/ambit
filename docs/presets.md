@@ -165,6 +165,48 @@ Limits:
 - If the proxy address changes (the server is renamed or moved to another namespace), change `serverURL` too;
   users then connect again.
 
+## Temporary folder for a server that saves files
+
+The container of an image server has a read-only file system, so a server that saves files fails with `EROFS` (read-only
+file system) on every write. Give it one folder it can write to with `temporaryFolder` (images only). It is off unless
+you set it:
+
+```yaml
+apiVersion: ambitproject.dev/v1alpha1
+kind: Server
+metadata: { name: memory }
+spec:
+  image: ghcr.io/stacklok/dockyard/npx/server-memory@sha256:4ad6e5960e34f9aceeb1dee88ebed235bebe1cc63f19f77f6f7544f3db80e584
+  env: [{ name: MEMORY_FILE_PATH, value: /tmp/memory.jsonl }]
+  temporaryFolder: { sizeMiB: 64 }
+```
+
+The example points the server at the folder with a variable in `spec.env`. Where a server writes is up to its image: if it
+writes to a fixed path such as `/tmp` or `/app/logs`, set `mountPath` to that path; if it writes under its home folder, you
+can instead set `spec.env` `HOME` to the folder.
+
+- `sizeMiB` is required: the size limit in MiB, from 1 to 1024.
+- `mountPath` is where the folder appears in the container (default `/tmp`). It is an absolute path of letters, digits,
+  `.`, `_` and `-`, at most 256 characters. It cannot be `/`, `/var`, `/var/run` or a folder under it, or `/bin`, `/boot`,
+  `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys` or `/usr` or a folder under one
+  of these. Files that the image has at this path are hidden by the folder.
+
+The data is temporary. **It is not a place for data to keep.**
+
+- All people who may use the server share this folder: what one person saves, the others can read and change through the
+  server.
+- The files are gone when the pod is replaced (a change of the image, an eviction, a move to another node). When only the
+  program crashes and starts again in the same pod, they stay.
+- A server that writes more than the limit is stopped and started again by Kubernetes (the pod is evicted), with an empty
+  folder. This check is not instant, so a fast writer can pass the limit for a short time.
+- The limit counts for each server. There is no limit for all servers together, so plan the disk of the nodes for the sum.
+  The folder is on the node's disk.
+
+The rest of the server stays as before: the root file system is read-only, the server does not run as root and gets no
+added rights. The setting becomes an `emptyDir` volume; Ambit cannot mount a host path, a volume claim, a Secret or a
+ConfigMap with it. An admin sets it when they add the server (the console's Add server form) or in GitOps. A server request
+cannot carry it: the request form does not offer it, and a request that names it is refused.
+
 ## Put a server on the public front door
 
 Hosted agents on the internet reach only the servers marked with `spec.frontDoor` (experimental; needs `frontDoor.enabled`

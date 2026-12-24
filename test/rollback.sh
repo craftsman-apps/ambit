@@ -36,7 +36,10 @@
 #   CANDIDATE_IMAGE (ambit-console:dev; built and loaded in the kind node), CANDIDATE_VERSION (charts/ambit/Chart.yaml
 #   version), AMBIT_BIN (bin/ambit; built with -tags dev when missing), AMBIT_CHART_DIR (charts; packed dependencies
 #   needed), PREVIOUS_IMAGE_REPO (ghcr.io/craftsman-apps/ambit-console), PREVIOUS_IMAGE_TAG (PREVIOUS), READY_TIMEOUT
-#   (300 s), CHECK_TIMEOUT (120 s), HELM_TIMEOUT (10m), OUT ($PWD/results, created when missing). NS must be
+#   (300 s), CHECK_TIMEOUT (120 s), HELM_TIMEOUT (10m), ALLOW_DUPLICATES (1), UPGRADE_BEFORE (60 s),
+#   UPGRADE_AFTER (60 s), UPGRADE_RATE (25 per path), CONSOLE_INTERVAL (10 s), JWT_REFRESH_SECONDS (60 s),
+#   DRAIN_TIMEOUT (120 s), DRAIN_STABLE (35 s), EXTRAS_STABLE (90 s), EXTRAS_TIMEOUT (DRAIN_TIMEOUT+60),
+#   MATCH_WINDOW_PAD_SECONDS (600 s), WHOAMI_IMAGE (ambit-whoami:dev), OUT ($PWD/results, created when missing). NS must be
 #   ambit-system (the test manifests name it); the script checks that its kubeconfig names a local kind cluster.
 # Results: $OUT/rollback.json (raw in $OUT/raw/rollback/). Common top-level fields: suite, pass, reason, previous
 # {chart_version}, candidate {chart_version,commit,image}, settings, machine {hostname,runner,os,kernel,arch,
@@ -49,13 +52,29 @@
 # null or {attempted,exit_code,outcome,error,log_file}},force_conflicts_attempted,force_conflicts_needed,
 # failure_reasons}}, controller_fields{manager,restored,recorded_objects,recorded_fields,missing,snapshot_file,
 # after_file,diagnostic_snapshots}, upgrade{exit_code,seconds,chart_version,image,candidate_version},
-# rollback_commands{exit_codes,seconds}. Mandatory checks per phase are required by the writer; after_rollback
+# rollback_commands{exit_codes,seconds}, upgrade_audit{measured,pass,reason,previous_version,candidate_version,
+# started,ended,upgrade_started,upgrade_ready,calls_sent,answered,not_answered,statuses,by_path,records_stored,
+# records_distinct,missing_records,lost_records,not_connected_requests,not_connected_without_record,unanswered_requests,
+# unanswered_without_record,duplicate_records,duplicate_hashes,allow_duplicates,duplicate_rule,duplicate_ok,count_confirmed,
+# lost_by_part,not_restarted,parts,mcp_sessions,lost_records_list,skipped_limit,audit_gap_records,audit_gap_ok,store_away_gap_records}.
+# parts records before/after pod UID and container start, stop/ready times and before/during/after calls for
+# gateway, guard, collector, console and clickhouse. guard, collector and console must restart; gateway and clickhouse
+# must be present and are listed in not_restarted when they stay. Guard matches per ambit.call_id (cut calls are listed
+# as not verified). A console record belongs to the request whose time span contains it, after the clock difference
+# measured once against ClickHouse; only a 401 requires one. Each lost record lists part/path/time/restarted part; a failed upgrade still writes the
+# counts with measured=false. The upgrade audit runs the restart suite's
+# load tool at UPGRADE_RATE per path from UPGRADE_BEFORE seconds before ambit upgrade until UPGRADE_AFTER seconds after all
+# workloads are ready, then counts with the same block queries (lost_records must be 0; a request with result 0, nothing
+# written to a connection, is counted in not_connected_requests and not lost; a request with result -1, written with no
+# HTTP answer, without a record counts as lost in unanswered_without_record; duplicates follow ALLOW_DUPLICATES; an
+# audit-gap record fails except store-away; guard masking and console refusal records of the old release are shown in
+# lost_by_part). Mandatory checks per phase are required by the writer; after_rollback
 # includes rollback_ambit, rollback_ambit_crds, controller_fields_restored,
 # dependency_crds_compatible_with_previous, audit_store_readable and audit_records_survive.
 # pass is true when every check of all three phases passed. Exit code: 0 when the suite ran and wrote its JSON, even
 # when pass is false; non-zero when it could not run (setup error) or could not write the JSON.
 # Run as one locked unit on a quiet, fresh cluster:
-#   lockf /tmp/ambit-kind.lock env BASE=http://console.localtest.me:19082 PREVIOUS=0.8.2 CANDIDATE_IMAGE=ambit-console:ap9 test/rollback.sh
+#   lockf -k /tmp/ambit-kind.lock env BASE=http://console.localtest.me:19082 PREVIOUS=0.8.2 CANDIDATE_IMAGE=ambit-console:ap9 test/rollback.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Resolve OUT and remove an old verdict before any validation can exit (a failed run never leaves an old report).
@@ -95,13 +114,28 @@ PREVIOUS_IMAGE_TAG=${PREVIOUS_IMAGE_TAG:-$PREVIOUS}
 READY_TIMEOUT=${READY_TIMEOUT:-300}
 CHECK_TIMEOUT=${CHECK_TIMEOUT:-120}
 HELM_TIMEOUT=${HELM_TIMEOUT:-10m}
+ALLOW_DUPLICATES=${ALLOW_DUPLICATES:-1}
+UPGRADE_BEFORE=${UPGRADE_BEFORE:-60}
+UPGRADE_AFTER=${UPGRADE_AFTER:-60}
+UPGRADE_RATE=${UPGRADE_RATE:-25}
+CONSOLE_INTERVAL=${CONSOLE_INTERVAL:-10}
+JWT_REFRESH_SECONDS=${JWT_REFRESH_SECONDS:-60}
+DRAIN_TIMEOUT=${DRAIN_TIMEOUT:-120}
+DRAIN_STABLE=${DRAIN_STABLE:-35}
+EXTRAS_STABLE=${EXTRAS_STABLE:-90}
+EXTRAS_TIMEOUT=${EXTRAS_TIMEOUT:-$((DRAIN_TIMEOUT + 60))}
+MATCH_WINDOW_PAD_SECONDS=${MATCH_WINDOW_PAD_SECONDS:-600}
+WHOAMI_IMAGE=${WHOAMI_IMAGE:-ambit-whoami:dev}
 CHART_VERSION=$(sed -n 's/^version:[[:space:]]*//p' "$AMBIT_CHART_DIR/ambit/Chart.yaml" | head -1)
 HELM_VERSION_SHORT=$(helm version --short 2>/dev/null || true)
 HELM_MAJOR=$(printf '%s' "$HELM_VERSION_SHORT" | sed -E 's/^v?([0-9]+).*/\1/')
 [[ "$HELM_MAJOR" =~ ^[0-9]+$ ]] || HELM_MAJOR=""
-for v in READY_TIMEOUT CHECK_TIMEOUT; do
+for v in READY_TIMEOUT CHECK_TIMEOUT UPGRADE_BEFORE UPGRADE_AFTER CONSOLE_INTERVAL JWT_REFRESH_SECONDS DRAIN_TIMEOUT DRAIN_STABLE EXTRAS_STABLE MATCH_WINDOW_PAD_SECONDS; do
   [[ "${!v}" =~ ^[0-9]+$ ]] || fail "$v must be a whole number of seconds"
 done
+[[ "$UPGRADE_RATE" =~ ^[1-9][0-9]*$ ]] || fail "UPGRADE_RATE must be a positive whole number"
+case "$ALLOW_DUPLICATES" in 0|1) ;; *) fail "ALLOW_DUPLICATES must be 0 or 1";; esac
+if [[ ! "$EXTRAS_TIMEOUT" =~ ^[0-9]+$ ]] || (( EXTRAS_TIMEOUT <= 0 )); then fail "EXTRAS_TIMEOUT must be a positive whole number of seconds"; fi
 
 # --- preconditions: fresh cluster, packed chart dependencies, CLI and candidate image
 existing=$(helm list -n "$NS" -q 2>/dev/null || true)
@@ -127,6 +161,9 @@ fi
 node=$(kind_node 2>"$W/kindnode") || fail "rollback.sh needs a kind cluster named by its kubectl context: $(cat "$W/kindnode")"
 if ! docker exec "$node" crictl inspecti "$CANDIDATE_IMAGE" >/dev/null 2>&1; then
   fail "CANDIDATE_IMAGE $CANDIDATE_IMAGE is not loaded in the kind node $node; build and load it before rollback.sh"
+fi
+if ! docker exec "$node" crictl inspecti "$WHOAMI_IMAGE" >/dev/null 2>&1; then
+  fail "WHOAMI_IMAGE $WHOAMI_IMAGE is not loaded in the kind node $node; the upgrade audit loads crm_get_rows through the guard (make image builds and loads it)"
 fi
 
 ap9_out_init rollback
@@ -245,6 +282,8 @@ kubectl -n "$NS" create secret generic ambit-llm-mock --from-literal=Authorizati
 kubectl -n "$NS" apply -f test/llm/mock.yaml >/dev/null
 kubectl -n "$NS" rollout status deploy/mock-llm --timeout=240s >/dev/null || fail "mock-llm did not become Ready"
 kubectl -n "$NS" apply -f test/mcp/objects.yaml >/dev/null
+sed "s#image: ambit-whoami:dev#image: $WHOAMI_IMAGE#" test/protection/objects.yaml | kubectl -n "$NS" apply -f - >/dev/null
+kubectl -n "$NS" rollout status deploy/crm --timeout=240s >/dev/null || fail "crm (ambit-whoami) did not become Ready"
 kubectl -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: $G/v1alpha1
 kind: Budget
@@ -255,6 +294,7 @@ kubectl -n "$NS" wait models.ambitproject.dev --all --for=condition=Ready --time
 kubectl -n "$NS" wait servers.ambitproject.dev --all --for=condition=Ready --timeout=300s >/dev/null || fail "Servers not Ready"
 kubectl -n "$NS" wait accessrules.ambitproject.dev --all --for=condition=Ready --timeout=120s >/dev/null || fail "AccessRules not Ready"
 kubectl -n "$NS" wait servers.ambitproject.dev time --for=condition=ToolsPinned --timeout=180s >/dev/null || fail "tools of Server time not pinned"
+kubectl -n "$NS" wait servers.ambitproject.dev crm --for=condition=ToolsPinned --timeout=180s >/dev/null || fail "tools of Server crm not pinned"
 kubectl -n "$NS" wait "budgets.$G" rollback-budget --for=condition=Ready --timeout=60s >/dev/null || fail "Budget rollback-budget not Ready"
 sign_in keycloak user09 user09-test-pass || fail "sign in as user09"
 mkkey rollback llm
@@ -355,6 +395,7 @@ wait_audit_count() { # hash timeout
   done
   echo "${n:-0}"; return 1
 }
+trap 'rc=$?; upgrade_load_cleanup; on_exit $rc' EXIT
 installed_expected() { # version
   helm list -n "$NS" -o json > "$W/helm-list.json" 2>/dev/null || { echo "helm list failed"; return 1; }
   python3 - "$W/helm-list.json" "$1" <<'PY'
@@ -497,8 +538,11 @@ if not d.get("valid"):
     print("invalid " + "; ".join((d.get("errors") or [])[:3]))
 elif d.get("compatible"):
     parts = ["%d CRDs" % d.get("after_count", 0)]
-    if d.get("changed"):
-        parts.append("description/text-only changes: " + ",".join(d["changed"]))
+    text_only = [x for x in d.get("changed", []) if x not in d.get("structural_changes", []) and x not in d.get("optional_additions", [])]
+    if text_only:
+        parts.append("description/text-only changes: " + ",".join(text_only))
+    if d.get("optional_additions"):
+        parts.append("added optional fields: " + ",".join(d["optional_additions"]))
     if d.get("extra"):
         parts.append("extra CRDs: " + ",".join(d["extra"]))
     print("compatible live CRDs are compatible with the previous release (" + "; ".join(parts) + ")")
@@ -583,8 +627,31 @@ done
 CTRL_BASELINE="$RAW/controller-fields-previous.json"
 python3 test/ap9_report.py crds-snapshot --out "$RAW/crds-previous.json" >/dev/null 2>&1 || true
 
+# --- start the upgrade audit load at least UPGRADE_BEFORE seconds before the upgrade
+CGO_ENABLED=0 go build -o "$W/load" ./test/load || fail "could not build the load tool for the upgrade audit"
+printf '{"model":"mock/echo","messages":[{"role":"user","content":"upgrade audit load"}]}\n' > "$W/upgrade-llm.json"
+printf '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"crm_get_rows","arguments":{"n":50}}}\n' > "$W/upgrade-mcp.json"
+UPGRADE_AUDIT_STARTED=$(ap9_now)
+UPGRADE_AUDIT_STARTED_SQL=$(upgrade_time_sql)
+UPGRADE_STARTED_AT=""
+UPGRADE_READY_AT=""
+UPGRADE_LOAD_OK=1
+upgrade_clock_measure
+upgrade_load_start "rb${PREFIX}-upgrade" || UPGRADE_LOAD_OK=0
+UPGRADE_LOAD_EPOCH=$(ap9_epoch) # after the MCP session and the load processes are up
+if [[ "$UPGRADE_LOAD_OK" == 1 ]]; then
+  UPGRADE_CMD_EARLIEST=$(python3 -c 'import sys; print(round(float(sys.argv[1])+float(sys.argv[2]),3))' "$UPGRADE_LOAD_EPOCH" "$UPGRADE_BEFORE")
+  upgrade_wait_until "$UPGRADE_CMD_EARLIEST"
+else
+  echo "  upgrade audit: load did not start; the upgrade audit will be not measured" >&2
+fi
+rm -f "$RAW/upgrade-parts-before.tsv" "$RAW/upgrade-parts-after.tsv"
+upgrade_parts_snapshot "$RAW/upgrade-parts-before.tsv"
+upgrade_parts_watch_start
+
 # --- upgrade to the candidate with the CLI
 echo "=== ambit upgrade to candidate $CANDIDATE_VERSION (chart $CHART_VERSION, image $CANDIDATE_IMAGE)"
+UPGRADE_STARTED_AT=$(ap9_now)
 UP_START=$(ap9_epoch)
 up_rc=0
 "$AMBIT_BIN" --kubeconfig "$KUBECONFIG" --context "$CTX" --namespace "$NS" upgrade --reuse-values -f "$W/candidate-image.yaml" --chart-dir "$AMBIT_CHART_DIR" --yes \
@@ -596,8 +663,19 @@ AMB_PLAIN_RC=skipped; AMB_PLAIN2_RC=""; AMB_CONTROLLER_STEPS=false; AMB_FORCED_A
 CRDS_PLAIN_RC=skipped; CRDS_PLAIN2_RC=""; CRDS_CONTROLLER_STEPS=false; CRDS_FORCED_ATTEMPTED=false; CRDS_FORCED_RC=""; CRDS_FINAL_RC=skipped; CRDS_FAIL_REASON=""
 if [[ "$up_rc" == 0 || "$up_rc" == 3 ]]; then
   record after_upgrade upgrade_command true "ambit upgrade exit $up_rc in ${UP_SECS}s; attempts: ambit $PREV_AMBIT_REV->$NEW_AMBIT_REV ambit-crds $PREV_CRDS_REV->$NEW_CRDS_REV"
-  ap9_wait_ready_all "$READY_TIMEOUT" || true
+  UPGRADE_NOT_READY=""
+  ap9_wait_ready_all "$READY_TIMEOUT" || UPGRADE_NOT_READY="workloads were not ready within ${READY_TIMEOUT}s after ambit upgrade"
+  upgrade_parts_settled "$READY_TIMEOUT" || UPGRADE_NOT_READY=${UPGRADE_NOT_READY:-"old pods were not gone within ${READY_TIMEOUT}s after ambit upgrade"}
+  UPGRADE_READY_EPOCH=$(ap9_epoch)
+  UPGRADE_READY_AT=$(ap9_now)
+  upgrade_parts_snapshot "$RAW/upgrade-parts-after.tsv"
+  upgrade_parts_watch_stop
+  cat "$RAW/upgrade-parts-after.tsv" >> "$RAW/upgrade-parts-samples.tsv" || true
   run_phase_checks after_upgrade "$CHART_VERSION" "$CANDIDATE_IMAGE"
+  UPGRADE_AFTER_UNTIL=$(python3 -c 'import sys; print(round(float(sys.argv[1])+float(sys.argv[2]),3))' "$UPGRADE_READY_EPOCH" "$UPGRADE_AFTER")
+  upgrade_wait_until "$UPGRADE_AFTER_UNTIL"
+  if upgrade_load_stop; then UPGRADE_LOAD_STOPPED=1; else UPGRADE_LOAD_STOPPED=0; fi
+  upgrade_audit_collect "$UPGRADE_LOAD_STOPPED" "$UPGRADE_NOT_READY"
 else
   record after_upgrade upgrade_command false "ambit upgrade exit $up_rc: $(tail -c 180 "$RAW/logs/ambit-upgrade.log" | tr '\n\t' '  ')"
   for c in model_call mcp_tool_call audit_records_arrive approved_tools_unchanged budget_ready agent_key_works installed_versions console_image; do
@@ -607,6 +685,11 @@ else
   for c in rollback_ambit rollback_ambit_crds model_call mcp_tool_call audit_records_arrive audit_records_survive controller_fields_restored dependency_crds_compatible_with_previous audit_store_readable approved_tools_unchanged budget_ready agent_key_works installed_versions console_image; do
     record after_rollback "$c" skipped "not run: ambit upgrade exited $up_rc"
   done
+  upgrade_parts_snapshot "$RAW/upgrade-parts-after.tsv"
+  upgrade_parts_watch_stop
+  if upgrade_load_stop; then UPGRADE_LOAD_STOPPED=1; else UPGRADE_LOAD_STOPPED=0; fi
+  UPGRADE_AUDIT_ENDED=$(ap9_now)
+  upgrade_audit_collect "$UPGRADE_LOAD_STOPPED" "ambit upgrade exited $up_rc"
 fi
 
 # --- roll back: ambit first, then ambit-crds (reverse of the upgrade order). Client-side on Helm 4; an invalid
@@ -782,6 +865,16 @@ doc = {
 json.dump(doc, open(outp, "w"), indent=2)
 open(outp, "a").write("\n")
 PYEXTRA
+if [[ ! -s "$RAW/upgrade-audit.json" ]]; then
+  upgrade_audit_not_measured "the upgrade audit was not measured"
+fi
+python3 - "$RAW/rollback-extra.json" "$RAW/upgrade-audit.json" <<'PYUA'
+import json, sys
+extra = json.load(open(sys.argv[1]))
+extra["upgrade_audit"] = json.load(open(sys.argv[2]))
+json.dump(extra, open(sys.argv[1], "w"), indent=2)
+open(sys.argv[1], "a").write("\n")
+PYUA
 FINISHED_AT=$(ap9_now)
 CANDIDATE_JSON=$(ap9_candidate_json "$CANDIDATE_VERSION" "$CANDIDATE_IMAGE")
 PREVIOUS_JSON=$(AP9_PREV=$PREVIOUS python3 -c 'import json,os; print(json.dumps({"chart_version": os.environ["AP9_PREV"]}))')
@@ -789,6 +882,10 @@ python3 test/ap9_report.py meta --suite rollback --started "$STARTED" --finished
   --set previous="$PREVIOUS" --set previous_image="$PREVIOUS_IMAGE_REPO:$PREVIOUS_IMAGE_TAG" --set candidate_image="$CANDIDATE_IMAGE" \
   --set candidate_version="$CANDIDATE_VERSION" --set chart_version="$CHART_VERSION" --set ambit_bin="$AMBIT_BIN" --set chart_dir="$AMBIT_CHART_DIR" \
   --set ready_timeout_seconds="$READY_TIMEOUT" --set check_timeout_seconds="$CHECK_TIMEOUT" --set helm_timeout="$HELM_TIMEOUT" --set out="$OUT" \
+  --set allow_duplicates="$ALLOW_DUPLICATES" --set upgrade_before_seconds="$UPGRADE_BEFORE" --set upgrade_after_seconds="$UPGRADE_AFTER" \
+  --set upgrade_rate_per_path="$UPGRADE_RATE" --set console_interval_seconds="$CONSOLE_INTERVAL" --set jwt_refresh_seconds="$JWT_REFRESH_SECONDS" \
+  --set drain_timeout_seconds="$DRAIN_TIMEOUT" --set drain_stable_seconds="$DRAIN_STABLE" --set extras_stable_seconds="$EXTRAS_STABLE" \
+  --set extras_timeout_seconds="$EXTRAS_TIMEOUT" --set match_window_pad_seconds="$MATCH_WINDOW_PAD_SECONDS" \
   --out "$RAW/meta.json"
 python3 test/ap9_report.py rollback --checks "$RAW/checks.tsv" --meta "$RAW/meta.json" --extra "$RAW/rollback-extra.json" --out "$OUT/rollback.json"
 python3 - "$OUT/rollback.json" <<'PY'
@@ -804,6 +901,8 @@ print(f"  helm {h.get('version')}: plain ambit exit {(h.get('plain', {}).get('am
       f"force_conflicts_needed={h.get('force_conflicts_needed')}")
 cf = d.get("controller_fields", {})
 print(f"  controller fields: restored={cf.get('restored')} ({cf.get('recorded_objects')} objects, {cf.get('recorded_fields')} field paths)")
+ua = d.get("upgrade_audit") or {}
+print(f"  upgrade audit: measured={ua.get('measured')} pass={ua.get('pass')} sent={ua.get('calls_sent')} answered={ua.get('answered')} stored={ua.get('records_stored')} lost={ua.get('lost_records')} duplicates={ua.get('duplicate_records')} no_answer={ua.get('not_connected_requests')} by_part={ua.get('lost_by_part')} reason={ua.get('reason')!r}")
 PY
 # shellcheck disable=SC2034
 FINISHED=1

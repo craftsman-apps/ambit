@@ -14,7 +14,7 @@ r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$BASE/")
 pass "2 unauthenticated: 302 /login, API 401"
 
 # 3 · bootstrap admin signs in
-PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+PW=$(admin_pw)
 [[ ${#PW} -eq 24 ]] || fail "3 bootstrap password missing"
 sign_in local admin@ambit.local "$PW"
 [[ $(me_status) == 200 ]] || fail "3 /api/me after sign-in: $(cat "$W/me")"
@@ -80,7 +80,11 @@ for g in urn:ietf:params:oauth:grant-type:token-exchange urn:ietf:params:oauth:g
   c=$(dexcode -X POST -d "grant_type=$g" -d client_id=ambit-cli -d subject_token=x -d device_code=x -d username=a -d password=b "/dex/token")
   [[ "$c" == 400 ]] && grep -q 'unsupported_grant_type' "$W/dex" || fail "9 POST /dex/token with grant_type=$g: HTTP $c $(head -c 200 "$W/dex")"
 done
-pass "9 on the console host: discovery and keys answer; the user info, introspection and device paths and their spellings are 404; a Range header does not reach Dex; token exchange, device code and (without Dex gateway tokens) the password grant are refused"
+# the Gateway sets the Content-Type: a sign-in token request that names another one still reaches Dex as a form. Dex reads the
+# form and refuses the unknown client (401 invalid_client); without the form type it would see no grant type (400 unsupported_grant_type).
+c=$(dexcode -X POST -H 'Content-Type: text/plain' -d grant_type=authorization_code -d client_id=no-such-client -d code=x "/dex/token")
+[[ "$c" == 401 ]] && grep -q 'invalid_client' "$W/dex" || fail "9 POST /dex/token with another Content-Type and a form body: HTTP $c $(head -c 200 "$W/dex"), want 401 invalid_client"
+pass "9 on the console host: discovery and keys answer; the user info, introspection and device paths and their spellings are 404; a Range header does not reach Dex; a token request that names another Content-Type is read as a form; token exchange, device code and (without Dex gateway tokens) the password grant are refused"
 
 # 10 · who may reach Dex's web port (NetworkPolicy ambit-dex): the private Gateway, the agentgateway controller, the console and Dex itself.
 # The control is a pod with the Gateway's label: it must get an answer, so the blocked case is the policy and not DNS or the image.

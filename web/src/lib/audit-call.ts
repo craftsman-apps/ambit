@@ -2,7 +2,7 @@
 import { platformText } from "./agents.ts"; // relative with .ts: node --test cannot resolve the @/ alias
 import { guardLabel, outcomeLabel, type Outcome } from "./audit-mode.ts";
 
-export type Call = { time: string; email: string; route: string; method: string; server: string; tool: string; model: string; status: string; error: string; inputTokens: number; outputTokens: number; router: string; label: string; labelReason: string;
+export type Call = { time: string; email: string; route: string; method: string; server: string; tool: string; model: string; status: string; error: string; inputTokens: number; outputTokens: number; countsUnknown?: boolean; router: string; label: string; labelReason: string;
   // Audit-only mode: the verdict written when the request was served, the rules it was judged by, and its class.
   accessMode?: string; mark?: string; rulesVersion?: string; outcome?: Outcome;
   // The request path (/v1/models is a model list), and for a request with an invalid key the address it came from.
@@ -46,6 +46,7 @@ export const withheldText: Record<string, string> = {
   "injection-rejected": "The result matched the prompt-injection check (a rule, or the webhook), and the mode withholds",
   "injection-too-many": "The result had too many matches for the prompt-injection check to handle",
   "injection-webhook-failed": "The prompt-injection webhook did not answer (FailClosed)",
+  "unchecked-kind": "Ambit cannot check this kind of result",
 };
 export const kb = (n: number) => n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} KB`;
 export const modeHelp: Record<string, string> = { shorten: "shorten: parts were left out", lossless: "lossless: same information, fewer bytes" };
@@ -107,6 +108,8 @@ export const refusalText: Record<string, string> = {
   "address-held": "The email address belonged to another account before, and an admin has not yet confirmed who holds it now",
   "agent-stopped": "The agent was stopped",
   "source-range": "The key may not be used from this address (its source ranges)",
+  "mcp-version": "The request used an MCP version the gateway does not speak (it speaks 2025-11-25 and older)",
+  "event-stream": "The request asked for an open event stream, which the gateway does not offer",
   "unknown-name": "The server or tool name does not exist",
   "agent-scope": "The agent's key or token does not list this server or tool (its scope)",
   "console-test": "A console test key may only be used for its one test target",
@@ -114,7 +117,7 @@ export const refusalText: Record<string, string> = {
   "unpriced-model": "The model has no price, and the person's group has a dollar limit",
   denied: "The gateway refused the call; none of the reasons Ambit can name applies",
 };
-// Which Budget limit refused a 429 (ambit.limit is "<group|user>:<requests|dollars>:<minute|day>", several joined by a comma when
+// Which Budget limit refused a 429 (ambit.limit is "<group|user>:<requests|dollars>:<minute|day|week|month>", several joined by a comma when
 // more than one limit has the number the gateway reported).
 export const limitText = (c: Pick<Call, "limit" | "limitGroup">) => !c.limit ? undefined : c.limit.split(",").map((l) => {
   const [scope, unit, window] = l.split(":");
@@ -141,7 +144,7 @@ export function callFacts(c: Call): [label: string, value: string][] {
     ["What", what(c)],
     ["Request path", c.path],
     ["From address", c.identity === "invalid key" ? c.clientAddress || "unknown" : undefined],
-    ["Tokens", c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : undefined],
+    ["Tokens", c.countsUnknown ? "not known" : c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : undefined],
     ["Why refused", c.refusal && refused(c) ? refusalText[c.refusal] ?? c.refusal : undefined],
     ["Which limit", limitText(c)],
     ["The key", keyText(c)],

@@ -17,6 +17,8 @@
 {{- end }}
 {{- end }}{{ end }}
 {{- if .Values.evidence.enabled }}
+{{- $collectorReplicas := int (.Values.evidence.collector.replicas | default 2) }}
+{{- if lt $collectorReplicas 1 }}{{ fail "evidence.collector.replicas must be 1 or more" }}{{ end }}
 {{- $config := tpl (.Files.Get "files/otel-collector.yaml") . }}
 {{- /* The checksum of the config is in the name of the ConfigMap: a new config is a new ConfigMap, so a pod always starts with the config that matches its spec. Helm removes the old ConfigMap. */}}
 {{- $configName := printf "ambit-otel-collector-%s" ($config | sha256sum | trunc 10) }}
@@ -34,7 +36,15 @@ metadata:
   name: ambit-otel-collector
   labels: { app.kubernetes.io/name: ambit-otel-collector }
 spec:
-  replicas: 1
+  replicas: {{ $collectorReplicas }}
+  {{- if .Release.IsUpgrade }}
+  # The old pod keeps running for 60 seconds after a new one is Ready, so that it can write the records that waited while
+  # ClickHouse restarted (its exporter tries again after at most 30 seconds, plus or minus half of that). Only for an
+  # upgrade: an install has no waiting records and would only be slower.
+  minReadySeconds: 60
+  {{- end }}
+  # No old pod stops before a new one is available. The 25 % default gives 0 only up to three replicas.
+  strategy: { rollingUpdate: { maxUnavailable: 0 } }
   selector:
     matchLabels: { app.kubernetes.io/name: ambit-otel-collector }
   template:
@@ -42,8 +52,25 @@ spec:
       labels: { app.kubernetes.io/name: ambit-otel-collector }
       annotations: { checksum/config: {{ $config | sha256sum | trunc 16 | quote }} }
     spec:
+      # 5 s preStop to leave the Service endpoints, plus time for the exporter to send what is queued.
+      terminationGracePeriodSeconds: 60
       automountServiceAccountToken: false
       securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      # Preferred rules only: a cluster with one node still starts both pods. Spread collectors across nodes and, when
+      # possible, keep them away from the bundled ClickHouse's node.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector: { matchLabels: { app.kubernetes.io/name: ambit-otel-collector } }
+                topologyKey: kubernetes.io/hostname
+            {{- if not (include "ambit.clickhouse.external" .) }}
+            - weight: 50
+              podAffinityTerm:
+                labelSelector: { matchLabels: { app.kubernetes.io/name: ambit-clickhouse } }
+                topologyKey: kubernetes.io/hostname
+            {{- end }}
       {{- if and (include "ambit.export.enabled" .) .Values.evidence.export.otlp.tls.caSecret }}
       initContainers:
         # The CA of the export (evidence.export.otlp.tls.caSecret) is checked here, before the collector starts: a collector that is given a CA
@@ -94,8 +121,10 @@ spec:
           ports: [{ name: otlp, containerPort: 4317 }, { name: metrics, containerPort: 8888 }, { name: health, containerPort: 13133 }{{ if include "ambit.export.enabled" . }}, { name: export-metrics, containerPort: 8889 }{{ end }}]
           # Not ready until the pipelines run; until then the gateway's records would be lost (helm --wait waits for this).
           readinessProbe: { httpGet: { path: /, port: health }, periodSeconds: 2 }
+          # Removed from the Service before SIGTERM; this wait lets the gateways notice before the collector stops.
+          lifecycle: { preStop: { sleep: { seconds: 5 } } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
-          {{- /* With the export on, the default memory limit (256Mi) becomes 512Mi: the export queue lives in the same memory (docs/audit.md). A limit the user set is kept. */}}
+          {{- /* With the export on, a limit of 256Mi (values copied from an older release) still becomes 512Mi: the export queue lives in the same memory (docs/audit.md). The default 512Mi stays, and any other limit the user set is kept. */}}
           {{- $res := deepCopy .Values.evidence.collector.resources }}
           {{- if and (include "ambit.export.enabled" .) (eq (toString (($res.limits).memory)) "256Mi") }}{{ $_ := set $res.limits "memory" "512Mi" }}{{ end }}
           resources: {{ toJson $res }}
@@ -121,6 +150,22 @@ spec:
         - { name: export-ca-secret, secret: { secretName: {{ .Values.evidence.export.otlp.tls.caSecret | quote }}, optional: true, items: [{ key: ca.crt, path: ca.crt }] } }
         - { name: export-ca, emptyDir: { sizeLimit: 1Mi } }
         {{- end }}
+{{- if gt $collectorReplicas 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ambit-otel-collector
+  labels: { app.kubernetes.io/name: ambit-otel-collector }
+spec:
+  # maxUnavailable: 1 allows the eviction of one pod (with two pods one stays ready), and of the only pod if a budget was left
+  # behind (an Argo CD Application of your own without prune after a rollback to 0.9.0: minAvailable: 1 would block the drain).
+  # AlwaysAllow: a collector that is not Ready (for example restarted while ClickHouse is away) can be evicted too.
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels: { app.kubernetes.io/name: ambit-otel-collector }
+{{- end }}
 ---
 # The OTLP port takes records from Ambit's own senders only: the gateways' access logs, and the guard, the controller, the console,
 # the sign-in service and the front of its Hydra pods. The metrics and health ports stay open to scrapes and probes. A new sender must be added here.
@@ -240,6 +285,9 @@ data:
                 (default(request.headers["x-opencode-session-id"], "") == request.agent.session || default(request.headers["x-session-id"], "") == request.agent.session) ? "opencode" :
                 (default(request.headers["session-id"], "") == request.agent.session || default(request.headers["session_id"], "") == request.agent.session || default(request.headers["thread-id"], "") == request.agent.session || default(request.headers["conversation_id"], "") == request.agent.session) ? "codex" : ""
             - { name: ambit.request_bytes, expression: 'request.headers["content-length"]' }
+            # A streamed answer that ended without both token counts and a finish reason: Usage and Audit show its counts as not
+            # known, and a spending limit charges it an estimate (budgets.go).
+            - { name: ambit.counts_unknown, expression: 'has(llm.streaming) && llm.streaming && response.code == 200 && !(has(llm.inputTokens) && uint(llm.inputTokens) > 0u && has(llm.outputTokens) && has(llm.finishReasons)) ? "true" : ""' }
             # A classifier's label and its reason (set by ambit-router, PR 2); empty for type Rules. These four fields are read only for a
             # request that was routed to a backend, which is after the Gateway's own header removal: a request refused before
             # routing is recorded as it came in, so its headers are not trusted.

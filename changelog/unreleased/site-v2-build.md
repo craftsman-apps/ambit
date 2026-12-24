@@ -1,1 +1,0 @@
-- The website has a new structure: a shorter home, one page for each feature (agent control; models, tools and budgets; audit trail; sign-in and offboarding), pages for the stack, the comparison, security and status, a glossary with notes on technical terms, and an Ambit Proven overview at `/proven` that explains each check. The Ambit Proven reports stay at `/proven/v<version>`.

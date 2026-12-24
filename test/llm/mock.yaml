@@ -5,6 +5,7 @@
 # with mock/fail500 or mock/fail429 is answered with that status (a provider that is down or rate-limited). A prompt
 # that starts with "ECHO " is repeated in the answer (what reached the model, for the prompt guard's mask test).
 # POST /request is a prompt-guard webhook (agentgateway's protocol): it refuses a prompt that contains WEBHOOK-REJECT.
+# A streamed request whose prompt ends with CUT, CUTFIN, STALL or STALLFIN ends early (see cut below).
 apiVersion: v1
 kind: ConfigMap
 metadata: { name: mock-llm }
@@ -15,6 +16,46 @@ data:
     COUNT = {"classify": 0, "auth": "", "text": "", "models": {}, "webhook": 0}  # test hooks: the classifier (step 12; text: the last prompt it got, step guard), requests per model name (step fallback), webhook calls (step guard)
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass
+        def event(self, data, name=None):
+            self.wfile.write((("event: " + name + "\n") if name else "").encode() + b"data: " + json.dumps(data).encode() + b"\n\n"); self.wfile.flush()
+        # A stream that ends early: CUT and STALL stop after the first text, CUTFIN and STALLFIN after the finish reason; no
+        # token counts follow (Anthropic messages sends its first counts at the start, as the real API does). STALL and
+        # STALLFIN keep the stream open for 30 s first, for a client that leaves.
+        def cut(self, model, text):
+            self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
+            if self.path.endswith("/messages"):
+                self.event({"type": "message_start", "message": {"id": "m1", "type": "message", "role": "assistant", "model": model, "content": [],
+                            "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 12, "output_tokens": 1}}}, "message_start")
+                self.event({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}, "content_block_start")
+                self.event({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "po"}}, "content_block_delta")
+            elif self.path.endswith("/responses"):
+                self.event({"type": "response.output_text.delta", "sequence_number": 1, "item_id": "i1", "output_index": 0, "content_index": 0, "delta": "po"}, "response.output_text.delta")
+            else:
+                chunk = {"id": "c1", "object": "chat.completion.chunk", "model": model}
+                self.event({**chunk, "choices": [{"index": 0, "delta": {"content": "po"}, "finish_reason": None}]})
+                if text.endswith(("CUTFIN", "STALLFIN")):
+                    self.event({**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+            if text.endswith(("STALL", "STALLFIN")):
+                time.sleep(30)
+            self.close_connection = True
+        # The Responses API of a provider that speaks it itself (formats [Responses]). A background request is answered
+        # "queued", without token counts. The input INCOMPLETE ends a stream with response.incomplete (the maximum was
+        # reached); else the stream ends with response.completed.
+        def answer_responses(self, model, body):
+            response = {"id": "r1", "object": "response", "created_at": 123, "model": model, "output": []}
+            usage = {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15, "input_tokens_details": {"cached_tokens": 0},
+                     "output_tokens_details": {"reasoning_tokens": 0}}
+            if body.get("stream") and not body.get("background"):
+                self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
+                end, extra = ("incomplete", {"incomplete_details": {"reason": "max_output_tokens"}}) if body.get("input") == "INCOMPLETE" else ("completed", {})
+                self.event({"type": "response.created", "sequence_number": 0, "response": {**response, "status": "in_progress"}}, "response.created")
+                self.event({"type": "response.output_text.delta", "sequence_number": 1, "item_id": "i1", "output_index": 0, "content_index": 0, "delta": "pong"}, "response.output_text.delta")
+                self.event({"type": "response." + end, "sequence_number": 2, "response": {**response, "status": end, "usage": usage, **extra}}, "response." + end)
+                self.close_connection = True
+                return
+            out = json.dumps({**response, "status": "queued"} if body.get("background") else {**response, "status": "completed", "usage": usage}).encode()
+            self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(out)))
+            self.end_headers(); self.wfile.write(out)
         def do_GET(self):  # classifications answered, and the last classifier Authorization header
             out = json.dumps(COUNT).encode()
             self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(out)))
@@ -33,7 +74,7 @@ data:
                 out = json.dumps({"error": {"message": "mock provider failure", "type": "server_error"}}).encode()
                 self.send_response(500 if model.startswith("mock/fail500") else 429); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(out)))
                 self.end_headers(); self.wfile.write(out); return
-            last = (body.get("messages") or [{}])[-1].get("content", "")
+            last = (body.get("messages") or [{}])[-1].get("content", "") or body.get("input", "")  # input: the Responses API
             text = last if isinstance(last, str) else ""  # a multi-part message has a list content
             system = next((m.get("content") for m in body.get("messages", []) if m.get("role") == "system"), "") or ""
             if isinstance(system, str) and system.startswith("Classify the user's message"):  # ambit-router's classifier
@@ -50,27 +91,33 @@ data:
                                   "usage": {"prompt_tokens": 12, "total_tokens": 12}}).encode()
                 self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(out)))
                 self.end_headers(); self.wfile.write(out); return
-            if text.endswith("CUT") and body.get("stream"):
-                self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
-                self.wfile.write(b'data: {"id":"c1","object":"chat.completion.chunk","model":"' + model.encode() + b'","choices":[{"index":0,"delta":{"content":"po"}}]}\n\n')
-                self.wfile.flush(); self.close_connection = True; return
+            flat = "".join(p.get("text", "") for p in last if isinstance(p, dict)) if isinstance(last, list) else text  # a translated request can have parts
+            if flat.endswith(("CUT", "CUTFIN", "STALL", "STALLFIN")) and body.get("stream"):
+                self.cut(model, flat); return
+            if self.path.endswith("/responses"):
+                self.answer_responses(model, body); return
             if text == "SLOW" and body.get("stream"):  # usage 25 s after the first chunk (a price change in between)
                 self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
-                for chunk, wait in (({"choices": [{"index": 0, "delta": {"content": "pong"}}]}, 25), ({"choices": [], "usage": USAGE}, 0)):
+                for chunk, wait in (({"choices": [{"index": 0, "delta": {"content": "pong"}, "finish_reason": "stop"}]}, 25), ({"choices": [], "usage": USAGE}, 0)):
                     chunk.update({"id": "c1", "object": "chat.completion.chunk", "model": model})
                     self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n"); self.wfile.flush(); time.sleep(wait)
                 self.wfile.write(b"data: [DONE]\n\n")
                 return
             usage = None if text == "NO-USAGE" else USAGE
+            if flat == "CACHED":  # most of the input from the provider's cache, and part of it written there
+                usage = {"prompt_tokens": 1000, "completion_tokens": 3, "total_tokens": 1003, "prompt_tokens_details": {"cached_tokens": 600, "cache_write_tokens": 300}}
             content = "pong" + (" x-ambit-user=" + self.headers["x-ambit-user"] if self.headers.get("x-ambit-user") else "") + (" x-ambit-route=" + self.headers["x-ambit-route"] if self.headers.get("x-ambit-route") else "") + (" x-ambit-config=" + self.headers["x-ambit-config"] if self.headers.get("x-ambit-config") else "") + (" x-ambit-classifier-input-tokens=" + self.headers["x-ambit-classifier-input-tokens"] if self.headers.get("x-ambit-classifier-input-tokens") else "") + (" echo=" + text if text.startswith("ECHO ") else "")
             if body.get("user") == "load":  # load runs (test/load): a fixed 50 ms before the first token
                 time.sleep(0.05)
             if body.get("stream"):
                 self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
-                if not (body.get("stream_options") or {}).get("include_usage"):
+                opts = body.get("stream_options") or {}
+                if not opts.get("include_usage"):
                     usage = None
+                # The continuous_usage_stats option of vLLM (check 11d): counts from the first chunk on.
+                first = {"usage": {**usage, "completion_tokens": 0, "total_tokens": usage["prompt_tokens"]}} if usage and opts.get("continuous_usage_stats") else {}
                 # Like OpenAI: the last choice chunk has finish_reason "stop", so an agent knows the turn is over (#275).
-                for chunk in ({"choices": [{"index": 0, "delta": {"content": "pong"}, "finish_reason": None}]}, {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                for chunk in ({"choices": [{"index": 0, "delta": {"content": "pong"}, "finish_reason": None}], **first}, {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
                               {"choices": [], **({"usage": usage} if usage else {})}):
                     chunk.update({"id": "c1", "object": "chat.completion.chunk", "model": model})
                     self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")

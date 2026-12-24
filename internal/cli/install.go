@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/craftsman-apps/ambit/internal/adminpw"
 	"github.com/craftsman-apps/ambit/internal/cli/assets"
 	"github.com/craftsman-apps/ambit/internal/cli/checks"
 	"github.com/craftsman-apps/ambit/internal/cli/helmx"
@@ -188,7 +189,71 @@ func (a *app) install(ctx context.Context, f installFlags) error {
 	}
 
 	// 4-7. Dependency CRDs, charts, wait, production checks.
-	return a.applyAndCheck(ctx, p, c, h, charts, vals, plan, update, f.timeout, "installed", "ambit install", defaultNames, helmx.ApplyOptions{})
+	err = a.applyAndCheck(ctx, p, c, h, charts, vals, plan, update, f.timeout, "installed", "ambit install", defaultNames, helmx.ApplyOptions{})
+	if err != nil && err != exitCode(out.ExitProductionFailed) { // an installed and healthy Ambit with a failed checklist still gets its admin
+		return err
+	}
+	if perr := a.firstAdminPassword(ctx, p, c, ns, vals); perr != nil {
+		return perr
+	}
+	return err
+}
+
+// firstAdminPassword gives the new install its bootstrap admin: on a terminal it makes the password, stores only the hash
+// in the Secret ambit-initial-admin and shows the password once. Without a terminal nothing is made (a password that no
+// one can see is of no use) and the line says how to get one. A Secret that already has a hash (made by the person, for
+// example for GitOps) is kept. With bootstrapAdmin.enabled false there is nothing to do.
+func (a *app) firstAdminPassword(ctx context.Context, p *out.Printer, c *kube.Clients, ns string, vals map[string]any) error {
+	if on, ok := lookup(vals, "bootstrapAdmin.enabled").(bool); ok && !on {
+		return nil
+	}
+	reset := "ambit admin reset-password" + a.targetFlags()
+	sec, err := c.Kube.CoreV1().Secrets(ns).Get(ctx, adminpw.Secret, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return &out.Error{What: "the Secret " + adminpw.Secret + " cannot be read", Why: err.Error(), Next: reset}
+	}
+	if err == nil && len(sec.Data["hash"]) > 0 {
+		p.Line("Bootstrap admin %s: the Secret %s has a password hash already. A new password: %s", adminpw.Email, adminpw.Secret, reset)
+		return nil
+	}
+	if !a.tty {
+		p.Line("Bootstrap admin %s has no password yet (it would not be shown without a terminal). Set one: %s", adminpw.Email, reset)
+		return nil
+	}
+	var pw string
+	stepErr := stepper(p)("Admin password (the cluster keeps only a hash)", func() (err error) {
+		pw, err = a.setAdminPassword(ctx, c.Kube, ns)
+		return err
+	})
+	if pw != "" {
+		// Also after a failed wait: the hash is stored and the console may apply it later, so the password must be seen.
+		p.RevealOnTTY("Bootstrap admin "+adminpw.Email+" password", pw)
+		p.Redactor().Add(pw)
+	}
+	if stepErr != nil {
+		why := stepErr.Error()
+		if pw != "" {
+			why += ". The password above is stored and works as soon as the console applies it."
+		}
+		return &out.Error{What: "the bootstrap admin password is not active yet", Why: why, Next: reset}
+	}
+	p.Line("This password is shown once; the cluster keeps only its hash. Lost it? %s", reset)
+	return nil
+}
+
+// targetFlags is the part of a command line that names the target, for the commands the CLI suggests.
+func (a *app) targetFlags() string {
+	s := ""
+	if a.g.kubeconfig != "" {
+		s += " --kubeconfig " + a.g.kubeconfig
+	}
+	if a.g.context != "" {
+		s += " --context " + a.g.context
+	}
+	if a.g.namespace != defaultNamespace {
+		s += " -n " + a.g.namespace
+	}
+	return s
 }
 
 // defaultNamespace is the default of -n. The chart's lists of namespaces (below) default to it as well.
@@ -310,7 +375,7 @@ func (a *app) applyAndCheck(ctx context.Context, p *out.Printer, c *kube.Clients
 				p.Line("    %s", l)
 			}
 			return &out.Error{What: "the workloads did not become ready", Why: fmt.Sprintf("%d not ready after %s", len(nr.Pods), nr.Timeout),
-				Next: fmt.Sprintf("kubectl -n %s get pods; helm rollback ambit <revision> -n %s goes back", ns, ns)}
+				Next: fmt.Sprintf("kubectl -n %s get pods; helm rollback ambit <revision> -n %s goes back; read the rollback steps in docs/upgrading.md first", ns, ns)}
 		}
 		return err
 	}
@@ -347,6 +412,9 @@ func (a *app) checksEnv(c *kube.Clients, h helmx.Client, valuesFile map[string]a
 		CRDBundle: assets.CRDBundle(), HTTP: newCheckHTTP(), Now: time.Now,
 		Forward: func(ctx context.Context, sel string, port int) (int, func(), error) {
 			return kube.Forward(ctx, c, a.g.namespace, sel, port)
+		},
+		ForwardPod: func(ctx context.Context, pod string, port int) (int, func(), error) {
+			return kube.ForwardPod(ctx, c, a.g.namespace, pod, port)
 		},
 		Exec: func(ctx context.Context, sel string, cmd []string) (string, error) {
 			return kube.Exec(ctx, c, a.g.namespace, sel, cmd)

@@ -14,7 +14,7 @@ run it on a cluster of your own, with its own host ports.
 ```
 export KUBECONFIG=<your cluster's kubeconfig>
 export BASE=http://console.localtest.me:18080
-lockf /tmp/ambit-kind.lock sh -c 'KIND_CLUSTER=<your cluster name> make image install && test/step7.sh'
+lockf -k /tmp/ambit-kind.lock sh -c 'KIND_CLUSTER=<your cluster name> make image install && test/step7.sh'
 ```
 
 `make` loads the image into the kind cluster named by `KIND_CLUSTER` (default `ambit`, the shared local cluster), so set it for `make`.
@@ -47,12 +47,16 @@ passes the copy to Helm. In your own commands, apply `"$(rendered test/keycloak/
 `test/stepperson.sh` (0.9.0 package FX8b) installs the published 0.8.2 chart from `oci://ghcr.io/craftsman-apps/charts/ambit`, creates people, keys, agents and an offboarded user with it, upgrades to this chart and checks the 30-day migration window, a held address, the window end and a rollback to 0.8.2. It reinstalls Ambit, so it runs on a cluster of its own under the shared kind lock (see above) and is not added to a CI e2e part; run it for a release:
 
 ```
-lockf /tmp/ambit-kind.lock sh -c 'KIND_CLUSTER=<your cluster name> make image install && test/stepperson.sh'
+lockf -k /tmp/ambit-kind.lock sh -c 'KIND_CLUSTER=<your cluster name> make image install && test/stepperson.sh'
 ```
 
 `test/stepaudit.sh` is another step that reinstalls Ambit (an older release first) and runs the same way.
 
 `test/stepcollectorcreds.sh` (0.9.0 package FX14) installs the published 0.8.2 chart with evidence on, upgrades to this chart with traffic running, rolls back once, upgrades again, and then checks that a sender without the collector's token is refused and counted (with the expression of the alert `AmbitAuditSenderRefused` run on a Prometheus container on your computer), that the collector's ClickHouse user can only insert, and that the summary views work. It is a step of the CI part `d` (`make test STEPS=collectorcreds`). It runs the same way; it needs Docker for the Prometheus container and reads the token and the collector user's password of your own test cluster from its Secrets.
+
+## The password of the bootstrap admin in the tests
+
+The cluster keeps only a hash of the bootstrap admin's password, so a script cannot read it from the Secret. `admin_pw` in `test/lib.sh` (it calls `test/adminpw.sh`) prints it: the first call on a cluster sets a new password with `ambit admin reset-password` (built from this checkout) and keeps it in a private file in `$TMPDIR`; later calls print the same password until the cluster gets another hash (a new install). `test/adminpw.sh` refuses the context `kind-ambit` outside CI, because it replaces the password of that cluster. `test/stepvalkey.sh` is the exception: it installs an older release, which still writes the plain password, reads it, upgrades, and checks that the old password still works and that the Secret then holds only `email` and `hash`.
 
 ## Policy scripts that need a cluster without Ambit
 
@@ -67,7 +71,7 @@ own machine, run them on a cluster of your own, with the lock:
 ```
 kind create cluster --name ambit-policy --kubeconfig <your own file>
 export KUBECONFIG=<your own file>
-lockf /tmp/ambit-kind.lock sh -c 'test/sa-token-secrets.sh && test/notify-secret.sh'
+lockf -k /tmp/ambit-kind.lock sh -c 'test/sa-token-secrets.sh && test/notify-secret.sh'
 kind delete cluster --name ambit-policy
 ```
 

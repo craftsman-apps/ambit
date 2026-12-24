@@ -624,8 +624,9 @@ test.describe("agents (issue 482)", () => {
     await setup(page);
     await page.goto("/agents");
     await expect(row(page, "grok-bot-x7k2pq")).toBeVisible();
-    await expect(row(page, "grok-bot-x7k2pq").getByRole("button")).toHaveCount(0); // no Stop, Start, Revoke or Delete in the list
-    await row(page, "grok-bot-x7k2pq").locator("td").nth(1).click();
+    // No Stop, Start, Revoke or Delete in the list. The one control of a row is the owner's address: an admin's way to that person.
+    await expect(row(page, "grok-bot-x7k2pq").getByRole("button", { name: /Stop|Start|Revoke|Delete/ })).toHaveCount(0);
+    await row(page, "grok-bot-x7k2pq").locator("td").nth(3).click(); // the Mode cell: the Owner cell leads to the person
     await expect(page).toHaveURL(/\/agents\?agent=grok-bot-x7k2pq$/);
     const p = panel(page);
     await expect(p.getByRole("heading", { level: 2, name: "Grok Bot for sales" })).toBeVisible();
@@ -644,8 +645,8 @@ test.describe("agents (issue 482)", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Grok Bot for sales" })).toBeVisible();
     await expect(panel(page)).toHaveCount(0);
     await page.goto("/agents");
-    await row(page, "grok-bot-x7k2pq").locator("td").nth(1).click();
-    await row(page, "old-bot-aaaaaa").locator("td").nth(1).click();
+    await row(page, "grok-bot-x7k2pq").locator("td").nth(3).click();
+    await row(page, "old-bot-aaaaaa").locator("td").nth(3).click();
     await expect(page).toHaveURL(/\?agent=old-bot-aaaaaa$/);
     await page.goBack();
     await expect(page).toHaveURL(/\/agents$/);

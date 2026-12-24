@@ -114,6 +114,8 @@ spec:
             # (it changes before the pods are replaced), and a restart of such a pod must not move its port.
             - { name: SERVE_PUBLIC_HOST, value: "127.0.0.1" }
             - { name: SERVE_PUBLIC_PORT, value: "4443" }
+            # Hydra's anonymous usage reports to its maker are off.
+            - { name: SQA_OPT_OUT, value: "true" }
           # Both APIs listen on the pod's loopback address (public 127.0.0.1:4443, admin 127.0.0.1:4446): from outside the pod they are
           # reached through hydra-public and hydra-admin (below). The kubelet reaches the pod's own address only, so the probes use the
           # front's port 4444, which passes /health/alive to Hydra. The pod's readiness is hydra-public (Hydra's /health/ready, which

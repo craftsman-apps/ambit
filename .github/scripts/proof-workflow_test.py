@@ -62,12 +62,12 @@ def env_of(step):
     if not m:
         return {}
     if m.group(1).startswith("{"):
-        return {k.strip(): v.strip().strip('"') for k, v in re.findall(r"([A-Z0-9_]+):\s*([^,}]+)", m.group(1))}
+        return {k.strip(): v.strip().strip('"') for k, v in re.findall(r"""([A-Z0-9_]+)["']?:\s*([^,}]+)""", m.group(1))}
     out = {}
     for line in step[m.end():].splitlines()[1:]:
         if line.startswith("          #"):
             continue
-        e = re.match(r"^          ([A-Za-z0-9_]+): (.*)$", line)
+        e = re.match(r"""^          ["']?([A-Za-z0-9_]+)["']?: (.*)$""", line)
         if not e:
             break
         out[e.group(1)] = e.group(2).strip().strip('"')
@@ -238,8 +238,9 @@ def main():
           "the restarts and rollback suites run with their default settings")
     for name, more in (("measure", []), ("restarts", []), ("rollback", ["MAX_IN_FLIGHT"])):
         header = "\n".join(block(text, f"  {name}:", None)).split("    steps:")[0]
-        check(re.findall(r"^      ([A-Z0-9_]+):", header, re.M) == ["PROOF", "RUNNER_JSON", "PREVIOUS_TAG", "OPENROUTER_KEY_FILE"] + more, f"the {name} job sets no other suite setting")
-    check(re.findall(r"^  ([A-Z0-9_]+):", text.split("\nenv:\n")[1].split("\njobs:")[0], re.M)
+        env = re.split(r"\n {0,4}\S", header.partition("\n    env:\n")[2])[0]  # every name, also a quoted one
+        check(re.findall(r"^      ([^\s#][^:]*):", env, re.M) == ["PROOF", "RUNNER_JSON", "PREVIOUS_TAG", "OPENROUTER_KEY_FILE"] + more, f"the {name} job sets no other suite setting")
+    check(re.findall(r"^  ([^\s#][^:]*):", text.split("\nenv:\n")[1].split("\njobs:")[0], re.M)
           == ["BENCH_RATES", "BENCH_RUNS", "BENCH_DURATION", "BENCH_WARMUP", "BENCH_SETTLE", "RUNNER_LABEL"], "the workflow sets no other suite setting")
     check('stress: "${{ steps.stress.outcome }}"' in "\n".join(block(text, "  measure:", None)) and "stress=${{ steps.stress.outcome }}" in steps[-1]
           and "        if: steps.upgrade.outcome == 'success'\n" in stress, "the result of the stress step reaches the job's verdict and collect")

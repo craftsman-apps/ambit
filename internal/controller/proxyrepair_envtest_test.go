@@ -266,9 +266,12 @@ func TestProxyRepairAfterThePodOrTheContainerIsReplaced(t *testing.T) {
 			if res.RequeueAfter <= 0 || res.RequeueAfter > repairRetry {
 				t.Fatalf("the second read is due in %v", res.RequeueAfter)
 			}
-			w.later(r, repairRetry/2)
+			res = w.later(r, repairRetry/2)
 			if w.readCount() != before+1 {
 				t.Fatal("read again too early")
+			}
+			if res.RequeueAfter <= 0 || res.RequeueAfter > repairRetry/2 {
+				t.Fatalf("after a pass in between, the next one is due in %v", res.RequeueAfter)
 			}
 			w.later(r, repairRetry/2)
 			want := w.now.UTC().Format(time.RFC3339)
@@ -309,6 +312,34 @@ func TestProxyRepairAfterThePodOrTheContainerIsReplaced(t *testing.T) {
 				t.Fatal("an idle pass read again")
 			}
 		})
+	}
+}
+
+// Seen on a cluster with a forced pod deletion: the new pod is Ready while the old process still answers through the
+// proxy. A read that works so early says nothing about the new process, so the server is read once more.
+func TestProxyRepairDoesNotTrustAnEarlyGoodRead(t *testing.T) {
+	w := newRepairWorld(t, stdioSpec())
+	r := w.controller()
+	w.start(r)
+	w.replaceServer()
+	before := w.readCount()
+	res := w.pass(r) // the old process answers
+	if w.readCount() != before+1 || res.RequeueAfter <= 0 || res.RequeueAfter > repairConfirm {
+		t.Fatalf("%d reads, next pass in %v", w.readCount()-before, res.RequeueAfter)
+	}
+	w.stale() // the proxy has attached to the new process now
+	// A pass for another reason keeps the time of the next read: it replaces the wait of the pass before.
+	res = w.later(r, repairConfirm/2)
+	if w.readCount() != before+1 {
+		t.Fatal("read again too early")
+	}
+	if res.RequeueAfter <= 0 || res.RequeueAfter > repairConfirm/2 {
+		t.Fatalf("after a pass in between, the next one is due in %v", res.RequeueAfter)
+	}
+	w.later(r, repairConfirm/2)
+	w.later(r, repairRetry)
+	if w.restartedAt() == "" {
+		t.Fatalf("not repaired after %d reads", w.readCount()-before)
 	}
 }
 
@@ -903,11 +934,11 @@ func TestProxyRepairReactsToPodChanges(t *testing.T) {
 		}
 		return nil
 	})
-	first := stored()
+	before := w.readCount()
 	w.endContainer("time-0")
-	eventually(t, "the new identity", func() error {
-		if now := stored(); now == first {
-			return fmt.Errorf("still %q", now)
+	eventually(t, "a read after the container ended", func() error {
+		if n := w.readCount(); n == before {
+			return errors.New("none")
 		}
 		return nil
 	})

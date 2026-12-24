@@ -79,11 +79,11 @@ type Reconciler struct {
 	toolsFailed map[types.UID]time.Time // when a Server's tools last failed to be read
 	restarts    restartState            // servers that refuse ServerProtocolVersion and their one restart (restart.go)
 	// Events records what the controller did to a server's proxy (proxyrepair.go); nil: no events.
-	Events      record.EventRecorder
-	mcpServers  map[types.UID]*unstructured.Unstructured // each Server's own MCPServer, as this pass read it
-	repairFails map[types.UID]repairFailures
-	admitAt     map[types.UID]time.Time // when to ask a server that has not answered its MCP introduction again
-	admitWait   map[types.UID]time.Duration
+	Events        record.EventRecorder
+	mcpServers    map[types.UID]*unstructured.Unstructured // each Server's own MCPServer, as this pass read it
+	repairWatches map[types.UID]repairWatch
+	admitAt       map[types.UID]time.Time // when to ask a server that has not answered its MCP introduction again
+	admitWait     map[types.UID]time.Duration
 	// ArgumentLimits is true when ambit-guard runs (protection on) and enforces argument limits.
 	ArgumentLimits bool
 	// Classifier is ambit-router, which labels prompts for routers of type LLM.
@@ -988,7 +988,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	}
 	maps.DeleteFunc(r.admitWait, func(uid types.UID, _ time.Duration) bool { return !seen[uid] })
 	r.restarts.forget(seen)
-	maps.DeleteFunc(r.repairFails, func(uid types.UID, _ repairFailures) bool { return !seen[uid] })
+	maps.DeleteFunc(r.repairWatches, func(uid types.UID, _ repairWatch) bool { return !seen[uid] })
 	first := map[string]string{} // group -> the Budget that governs it (first by name)
 	sort.Slice(budgets.Items, func(i, j int) bool { return budgets.Items[i].Name < budgets.Items[j].Name })
 	for i := range budgets.Items {

@@ -98,7 +98,7 @@ After the pod of a server restarts:
 **A `stdio` server after its pod or container restarts.** When the pod of a `stdio` server is replaced, or only its container ends and starts again (a crash, or too little memory), ToolHive's proxy in front of it keeps the answer to `initialize` that it got from the old process. The new process never gets an `initialize`, and some servers (for example the time and the Terraform server) then refuse every request, also in a new session. Ambit repairs this by itself:
 
 1. The controller sees that the server's pod, or its container, is not the one of the last good read of the tools, while the proxy is the same. It reads the tools at once, not at the next refresh.
-2. When the read works, nothing else happens.
+2. When the read works, the controller reads once more 30 seconds after it saw the change, because the old process can still give the first answer (a forced deletion of the pod). When that read works too, nothing else happens.
 3. When the read fails twice, 10 seconds apart, the controller asks ToolHive for a restart of the server's proxy (the annotation `mcpserver.toolhive.stacklok.dev/restarted-at` on the `MCPServer`). The server's pod is not replaced.
 
 Calls to that one server are cut for some seconds while the proxy restarts, and a client must open a new session. Other servers are not affected. You see the restart and its time in the condition `ProxyRestarted` of the `Server` and in the event `ProxyRestarted` (`kubectl -n <namespace> describe server <server name>`).

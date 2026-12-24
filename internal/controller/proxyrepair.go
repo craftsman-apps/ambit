@@ -38,6 +38,7 @@ const (
 	repairCooldown = 10 * time.Minute // between two restarts
 	repairLimit    = 3                // restarts without a good read
 	repairSettle   = 2 * time.Minute  // what the last restart gets before Ready says that Ambit stopped
+	repairConfirm  = 30 * time.Second // how long after a server change a good read is taken as proof
 )
 
 // proxyRepair is the value of repairAnnotation. An identity is a pod's UID and container IDs.
@@ -64,12 +65,13 @@ func (p proxyRepair) restartTime() time.Time {
 // cooledAt is when the next restart may be made. The stored time has whole seconds: one is added for the fraction.
 func (p proxyRepair) cooledAt() time.Time { return p.restartTime().Add(repairCooldown + time.Second) }
 
-// repairFailures counts the failed reads of one pair of pods. In memory: after a restart of the controller the two
-// failed reads are made again.
-type repairFailures struct {
-	pods string
-	n    int
-	at   time.Time
+// repairWatch is what has been seen of one pair of pods: since when, and the failed reads. In memory: after a restart
+// of the controller the reads are made again.
+type repairWatch struct {
+	pods  string
+	since time.Time // when this pair was first seen
+	n     int       // failed reads since the last good one
+	at    time.Time // of the last failed read
 }
 
 // repairStep is what one pass knows about the proxy of one Server, from before its tools are read.
@@ -96,12 +98,18 @@ func (r *Reconciler) repairBefore(ctx context.Context, s v1.Server) repairStep {
 	st.server, st.proxy = r.serverPods(ctx, r.Client, s.Name)
 	now := r.now()
 	force := false
-	switch f := r.repairFails[s.UID]; {
+	switch f := r.repairWatches[s.UID]; {
 	case st.server == "" || st.proxy == "" || (st.server == st.state.Server && st.proxy == st.state.Proxy):
 	case st.state.Awaiting && st.proxy == st.state.Proxy: // ToolHive has not replaced the proxy yet
 	case f.pods != st.server+" "+st.proxy: // the first look at these two
 		force = true
+		if r.repairWatches == nil {
+			r.repairWatches = map[types.UID]repairWatch{}
+		}
+		r.repairWatches[s.UID] = repairWatch{pods: st.server + " " + st.proxy, since: now}
 	case !st.fault():
+	case f.n == 0: // a read worked too early to prove anything
+		force = !now.Before(f.since.Add(repairConfirm))
 	case f.n == 1:
 		force = !now.Before(f.at.Add(repairRetry))
 	default: // waiting out the time between two restarts
@@ -141,24 +149,42 @@ func (r *Reconciler) repairAfter(ctx context.Context, s v1.Server, st repairStep
 	read, failed := r.toolsRead[s.UID], r.toolsFailed[s.UID]
 	settled := st.server != "" && st.proxy != ""
 	next := st.state
+	pods := st.server + " " + st.proxy
+	f := r.repairWatches[s.UID]
+	// The next read that decides something is planned by every pass until it is made: a pass for another reason must not
+	// lose it.
+	if f.pods == pods && st.fault() {
+		switch {
+		case f.n == 0 && r.now().Before(f.since.Add(repairConfirm)):
+			due(f.since.Add(repairConfirm))
+		case f.n == 1 && r.now().Before(f.at.Add(repairRetry)):
+			due(f.at.Add(repairRetry))
+		}
+	}
 	switch {
 	case !read.IsZero() && !read.Equal(st.read): // a good read
-		delete(r.repairFails, s.UID)
+		if settled && st.fault() && f.pods == pods && r.now().Before(f.since.Add(repairConfirm)) {
+			// The old process can still be the one that answered (a forced pod deletion): look again.
+			log.FromContext(ctx).Info("the server answers right after it was replaced; its tools are read once more", "server", s.Name)
+			f.n = 0
+			r.repairWatches[s.UID] = f
+			due(f.since.Add(repairConfirm))
+			return next, nil
+		}
+		delete(r.repairWatches, s.UID)
 		next.Restarts = 0
 		if settled {
 			next.Server, next.Proxy, next.Awaiting = st.server, st.proxy, false
 		}
 	case !failed.IsZero() && !failed.Equal(st.failed) && settled:
-		pods := st.server + " " + st.proxy
-		f := r.repairFails[s.UID]
 		if f.pods != pods {
-			f = repairFailures{pods: pods}
+			f = repairWatch{pods: pods, since: r.now()}
 		}
 		f.n, f.at = f.n+1, r.now()
-		if r.repairFails == nil {
-			r.repairFails = map[types.UID]repairFailures{}
+		if r.repairWatches == nil {
+			r.repairWatches = map[types.UID]repairWatch{}
 		}
-		r.repairFails[s.UID] = f
+		r.repairWatches[s.UID] = f
 		switch {
 		case st.state.Awaiting && st.proxy != st.state.Proxy:
 			// The restarted proxy. The server stays the one restarted for: if it was replaced again meanwhile, the

@@ -113,7 +113,8 @@ type gapState struct {
 	AwayLastTo    time.Time `json:"awayLastTo,omitzero"`
 	Floor         time.Time `json:"floor,omitzero"` // events up to here are no longer in Gaps and are not recorded again
 	Gaps          []gap     `json:"gaps,omitempty"`
-	Clean         []podEnd  `json:"clean,omitempty"` // clean collector ends of the last minutes: losses if the store was away
+	Clean         []podEnd  `json:"clean,omitempty"`   // clean collector ends of the last minutes: losses if the store was away
+	Skipped       []string  `json:"skipped,omitempty"` // collector ends that lost nothing: a later console must not record them
 }
 
 // podEnd is one end of a container: seen in its status, or a pod that vanished while the container ran.
@@ -124,6 +125,9 @@ type podEnd struct {
 	At      time.Time `json:"at"`                // when it ended or was removed
 	Unclean bool      `json:"unclean,omitempty"` // exit code other than 0, or no end state
 	Lost    bool      `json:"lost,omitempty"`    // no end state
+
+	NeverReady bool `json:"-"` // a collector exit before its pod was ever ready: it received no record
+	FirstLook  bool `json:"-"` // an earlier exit of a collector that is ready when this console sees it first
 }
 
 type readiness struct {
@@ -138,7 +142,7 @@ type gapObservation struct {
 }
 
 func (s *gapState) has(id string) bool {
-	return s.Down != nil && slices.Contains(s.Down.IDs, id) || slices.ContainsFunc(s.Gaps, func(g gap) bool { return slices.Contains(g.IDs, id) })
+	return slices.Contains(s.Skipped, id) || s.Down != nil && slices.Contains(s.Down.IDs, id) || slices.ContainsFunc(s.Gaps, func(g gap) bool { return slices.Contains(g.IDs, id) })
 }
 
 // apply takes one observation into the state and returns the gaps that it completed. Applying an observation again, or
@@ -166,6 +170,15 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 	// The kept clean ends are looked at again: ClickHouse can be known to have been away only now.
 	for _, e := range slices.Concat(s.Clean, o.Ends) {
 		if s.has(e.ID) || !e.At.After(floor) {
+			continue
+		}
+		// Nothing was lost: a collector exit before its pod was ever ready, or an old exit at the very first look, before
+		// any ready collector was seen. It is remembered: a later console sees the pod ready and cannot know this.
+		if e.NeverReady || e.FirstLook && !s.CollectorSeen {
+			s.Skipped = append(s.Skipped, e.ID)
+			if n := len(s.Skipped) - gapDownIDs; n > 0 {
+				s.Skipped = slices.Delete(s.Skipped, 0, n)
+			}
 			continue
 		}
 		since := e.Since
@@ -373,10 +386,9 @@ func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 					at = now
 				}
 				// A collector that ended before its pod was ever ready never received a record (the new pod starts while
-				// ClickHouse restarts and exits at start): no record. When the console cannot be sure it records it.
-				if part == partCollector && t.ExitCode != 0 && podNeverReady(p) && (prev == nil || !podReady(prev)) {
-					continue
-				}
+				// ClickHouse restarts and exits at start). When the console cannot be sure it records the end.
+				failed := part == partCollector && t.ExitCode != 0
+				neverReady := failed && podNeverReady(p) && (prev == nil || !podReady(prev))
 				since := at
 				if t.Reason == "Unknown" { // containerd did not see the end (the node restarted): FinishedAt is when it came back
 					for _, q := range []*corev1.Pod{prev, p} {
@@ -387,7 +399,8 @@ func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 						}
 					}
 				}
-				out = append(out, podEnd{ID: id + strconv.FormatInt(t.FinishedAt.Unix(), 10), Part: part, Since: since, At: at, Unclean: t.ExitCode != 0})
+				out = append(out, podEnd{ID: id + strconv.FormatInt(t.FinishedAt.Unix(), 10), Part: part, Since: since, At: at, Unclean: t.ExitCode != 0,
+					NeverReady: neverReady, FirstLook: failed && prev == nil && podReady(p)})
 			}
 		}
 		if lost { // the time from when the pod stopped being ready: a node can die long before its pod is removed

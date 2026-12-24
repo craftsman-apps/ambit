@@ -122,14 +122,15 @@ def load_limit(path):
     """What test/stress.sh found for one release: the breaking point of each path and the processor it was measured on.
     None without a result. Information only (the previous release is never a check): the suite "stress" judges the candidate."""
     doc, _ = read_json(path)
-    if not isinstance(doc, dict) or not isinstance(doc.get("paths"), dict):
+    try:
+        points = {name: p.get("breaking_point") or {} for name, p in doc["paths"].items()}
+        return {
+            "cpu_model": str((doc.get("machine") or {}).get("cpu_model") or "processor not recorded"),
+            "pass": doc.get("pass") is True,
+            "paths": {name: {k: b.get(k) for k in ("last_passed_rate", "first_failed_rate")} for name, b in points.items()},
+        }
+    except (AttributeError, KeyError, TypeError):  # no file, or an unexpected shape: it must not stop summary.json
         return None
-    points = {name: (p.get("breaking_point") or {}) for name, p in doc["paths"].items() if isinstance(p, dict)}
-    return {
-        "cpu_model": (doc.get("machine") or {}).get("cpu_model") or "processor not recorded",
-        "pass": doc.get("pass") is True,
-        "paths": {name: {k: b.get(k) for k in ("last_passed_rate", "first_failed_rate")} for name, b in points.items()},
-    }
 
 
 def attack_status(directory, commit):

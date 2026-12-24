@@ -213,5 +213,12 @@ rm "$d/suites/stress-previous.json"
 python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/dev/null || { echo "FAIL: a missing previous load limit is not a failure"; exit 1; }
 got=$(limits); [[ "$got" == *'"previous": null'* ]] || { echo "FAIL: a missing previous load limit is not null"; limits; exit 1; }
 echo "ok   summary.json shows the load limit and processor of both versions; a missing previous one is not a failure"
+for bad in '{"paths":{},"machine":"x"}' '{"paths":{"llm-key":"x"}}' '{"paths":{"llm-key":{"breaking_point":"x"}}}' '{"paths":[]}' '[]' 'not json'; do
+  echo "$bad" > "$d/suites/stress-previous.json"
+  python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/dev/null || { echo "FAIL: a previous load limit $bad stops the summary"; exit 1; }
+  got=$(limits); [[ "$got" == *'"previous": null'* ]] || { echo "FAIL: $bad: $got"; exit 1; }
+done
+rm "$d/suites/stress-previous.json"
+echo "ok   a previous load limit with an unexpected shape is null and does not stop summary.json"
 
 echo "PASS proof-runner_test"

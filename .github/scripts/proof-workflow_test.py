@@ -189,6 +189,30 @@ def main():
                        ("MEASURE", "needs.measure.result"), ("RESTARTS", "needs.restarts.result"), ("ROLLBACK", "needs.rollback.result")):
         check(f"{key}: ${{{{ {value} }}}}\n" in collect_job, f"collect takes {key} from {value}")
 
+    # A step or job that judges must not swallow its own failure, and every job tests the planned commit with the suites as they are.
+    check(".conclusion }}" not in text, "a result is read from steps.<id>.outcome: with continue-on-error the conclusion is always success")
+    gate_step = next((s for s in steps_of(collect_job.splitlines()) if step_name(s).startswith("The run fails when")), "")
+    for name, last in (("measure", steps[-1]), ("restarts", restarts[-1]), ("rollback", rollback[-1]), ("collect", gate_step)):
+        header = "\n".join(block(text, f"  {name}:", None)).split("    steps:")[0]
+        check("continue-on-error" not in header + last and "        if: ${{ !cancelled() }}\n" in last, f"the {name} job and the step that judges it cannot swallow a failure")
+    for name, steps_ in (("measure", steps), ("restarts", restarts), ("rollback", rollback)):
+        check('ref: "${{ needs.plan.outputs.sha }}"' in steps_[0], f"the {name} job checks out the commit of the plan job")
+    for where, run in ((by_id.get("contracts", ""), "          test/contracts.sh"), (by_id.get("podsec", ""), "          .github/scripts/pod-security.sh --output"),
+                       (rollback[bpos["rollback"]], '          PREVIOUS="${PREVIOUS#v}" test/rollback.sh')):
+        check(re.search("^" + re.escape(run), where, re.M) is not None, f"a suite step does not run {run.strip()}")
+    check(set(env_of(restarts[rpos["restarts"]])) == {"OUT"} and set(env_of(rollback[bpos["rollback"]])) == {"PREVIOUS", "CANDIDATE_IMAGE", "AMBIT_BIN", "OUT"},
+          "the restarts and rollback suites run with their default settings")
+    check(re.findall(r"^      ([A-Z0-9_]+):", bjob.split("    steps:")[0], re.M) == ["PROOF", "RUNNER_JSON", "PREVIOUS_TAG", "OPENROUTER_KEY_FILE", "MAX_IN_FLIGHT"],
+          "the rollback job sets no other suite setting")
+    for key, value in (("M_CONTRACTS", "measure.outputs.contracts"), ("M_PODSEC", "measure.outputs.pod-security"), ("M_BENCH_PREVIOUS", "measure.outputs.bench-previous"),
+                       ("M_BENCH_CANDIDATE", "measure.outputs.bench-candidate"), ("ATTACK_CALL", "attack-tests.result")):
+        check(f"{key}: ${{{{ needs.{value} }}}}\n" in collect_job, f"collect takes {key} from {value}")
+    check('attack=(--outcome "attack=$ATTACK_CALL")' in collect_job and '          exit "$rc"\n      - name: The run fails' in collect_job,
+          "the summary step uses the result of the attack call and exits with its status")
+    for name in ("measure", "restarts", "rollback", "attack"):
+        check(f"{name}={{0}}', steps.dl_{name}.outcome" in gate_step or f"{name}=${{{{ steps.dl_{name}.outcome }}}}" in gate_step,
+              f"collect fails when the download of proof-{name} failed")
+
     # the same bench for both releases
     prev, cand = env_of(by_id.get("bench_previous", "")), env_of(by_id.get("bench_candidate", ""))
     for key, want in (("RATES", "${{ env.BENCH_RATES }}"), ("RUNS", "${{ env.BENCH_RUNS }}"), ("DURATION", "${{ env.BENCH_DURATION }}"),

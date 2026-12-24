@@ -102,6 +102,24 @@ mutate("flight", '      MAX_IN_FLIGHT: "32768"\n', "")
 mutate("stressenv", '        env: { OUT: "${{ github.workspace }}/ambit-proven/suites" }\n        run: test/stress.sh', '        env: { OUT: "${{ github.workspace }}/ambit-proven/suites", RUNS: "1" }\n        run: test/stress.sh')
 mutate("devimage", 'CANDIDATE_IMAGE="ghcr.io/craftsman-apps/ambit-console:$version"', "CANDIDATE_IMAGE=ambit-console:dev")
 mutate("gating", "        id: stress_previous\n        if: ${{ !cancelled() && steps.install_previous.outcome == 'success' }}\n        continue-on-error: true\n", "        id: stress_previous\n        if: ${{ !cancelled() && steps.install_previous.outcome == 'success' }}\n")
+def last_step(name, new):  # change the step `name`
+    a = t.index(f"      - name: {name}\n") + len(f"      - name: {name}\n")
+    open(f"{sys.argv[2]}/{new[0]}.yml", "w").write(t[:a] + new[1] + t[a:])
+last_step("The run fails when a suite failed, a job did not succeed or a file is missing", ("softgate", "        continue-on-error: true\n"))
+last_step("The job fails without a restarts verdict of pass=true", ("softlast", "        continue-on-error: true\n"))
+mutate("conclusion", "steps.summary.outcome", "steps.summary.conclusion")
+mutate("exit0", '          exit "$rc"\n      - name: The run fails', '          exit 0\n      - name: The run fails')
+mutate("ref", '  restarts:\n    needs: plan', '  restarts:\n    needs: plan\n    continue-on-error: true')
+a = t.index("\n  restarts:\n"); old = 'with: { ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }'
+b = t.index(old, a); open(f"{sys.argv[2]}/mainref.yml", "w").write(t[:b] + 'with: { ref: main, persist-credentials: false }' + t[b + len(old):])
+mutate("stops", '        env: { OUT: "${{ github.workspace }}/ambit-proven/suites" }\n        run: test/restarts.sh', '        env: { OUT: "${{ github.workspace }}/ambit-proven/suites", STOPS: gateway }\n        run: test/restarts.sh')
+mutate("rule", '      MAX_IN_FLIGHT: "32768"\n', '      MAX_IN_FLIGHT: "32768"\n      P99_LIMIT_MS: "60000"\n')
+mutate("contracts", "          test/contracts.sh\n", "          true\n")
+mutate("podsec", "          .github/scripts/pod-security.sh --output", "          true # --output")
+mutate("norollback", '          PREVIOUS="${PREVIOUS#v}" test/rollback.sh\n', "          true\n")
+mutate("callresult", "ATTACK_CALL: ${{ needs.attack-tests.result }}", "ATTACK_CALL: success")
+mutate("nodownload", "restarts=${{ steps.dl_restarts.outcome }} ", "")
+mutate("noattackdl", "format(' attack={0}', steps.dl_attack.outcome)", "''")
 mutate("noupload", "          name: proof-restarts\n", "          name: proof-other\n")
 mutate("nocollect", "needs: [plan, measure, restarts, rollback, attack-tests, attack-join]", "needs: [plan, measure, rollback, attack-tests, attack-join]")
 mutate("result", "RESTARTS: ${{ needs.restarts.result }}", "RESTARTS: success")
@@ -109,7 +127,11 @@ mutate("joinwait", "needs: [plan, measure, attack-tests]\n", "needs: [plan, meas
 PY
 for v in fresh:"not a fresh installation" nodelete:"is deleted before" flight:"MAX_IN_FLIGHT" stressenv:"same settings" noupload:"uploads proof-restarts" \
   nocollect:"collect waits for all jobs" result:"collect takes RESTARTS" joinwait:"attack-join does not wait" \
-  devimage:"published image of the previous release" gating:"stress_previous is information only"; do
+  devimage:"published image of the previous release" gating:"stress_previous is information only" \
+  softgate:"the collect job and the step that judges it" softlast:"the restarts job and the step that judges it" conclusion:"steps.<id>.outcome" \
+  exit0:"exits with its status" ref:"the restarts job and the step that judges it" mainref:"the restarts job checks out the commit" \
+  stops:"default settings" rule:"no other suite setting" contracts:"does not run test/contracts.sh" podsec:"does not run .github/scripts/pod-security.sh" \
+  norollback:"does not run PREVIOUS" callresult:"collect takes ATTACK_CALL" nodownload:"download of proof-restarts" noattackdl:"download of proof-attack"; do
   f=${v%%:*}; msg=${v#*:}
   if python3 -I .github/scripts/proof-workflow_test.py "$tmp/$f.yml" 2>"$tmp/err"; then echo "FAIL: $f must fail the test"; exit 1; fi
   grep -q "$msg" "$tmp/err" || { echo "FAIL: $f: '$msg' is not named"; cat "$tmp/err"; exit 1; }
@@ -159,7 +181,7 @@ want 1 "rollback: a skipped stress step" fail-rollback PROOF="$P" OUTCOMES="roll
 echo '{"pass":false}' > "$P/suites/stress.json"; want 1 "rollback: stress pass=false fails the job" fail-rollback PROOF="$P" OUTCOMES="$both" PREVIOUS_LOAD=success
 verdicts; rm "$P/suites/rollback.json"; want 1 "rollback: no rollback verdict fails the job" fail-rollback PROOF="$P" OUTCOMES="$both" PREVIOUS_LOAD=success
 
-all=(SUMMARY=success MEASURE=success RESTARTS=success ROLLBACK=success)
+all=(SUMMARY=success MEASURE=success RESTARTS=success ROLLBACK=success "DOWNLOADS=measure=success restarts=success rollback=success attack=success")
 files() { local f; for f in runner.json runner-restarts.json runner-rollback.json; do echo '{}' > "$P/$f"; done; }
 files
 passed() { echo '{"pass":true}' > "$P/summary.json"; }
@@ -174,6 +196,12 @@ echo "ok   summary.json of a rejected run says pass=false"
 for job in MEASURE RESTARTS ROLLBACK; do
   for result in failure cancelled skipped ""; do
     want 1 "collect fails when $job is '${result:-empty}'" gate "${all[@]}" RUNNER_TEMP="$tmp" "$job=$result"
+  done
+done
+for name in measure restarts rollback attack; do
+  for result in failure skipped ""; do
+    want 1 "collect fails when the download of proof-$name ended with '${result:-empty}'" gate "${all[@]}" RUNNER_TEMP="$tmp" \
+      "DOWNLOADS=measure=success $name=$result"
   done
 done
 for f in runner.json runner-restarts.json runner-rollback.json; do

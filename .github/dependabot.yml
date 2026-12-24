@@ -23,7 +23,7 @@ updates:
       - dependency-name: "clickhouse/clickhouse-server"
         versions: [">= 26.4.0"]
   - package-ecosystem: github-actions
-    directories: [/, /.github/actions/go]  # the workflows, and the Go setup action they share
+    directories: [/, /.github/actions/go, /.github/actions/proof-setup]  # the workflows, and the setup actions they use
     schedule: { interval: weekly }
     # init and analyze must run the same version, so they move in one PR.
     groups: { codeql: { patterns: ["github/codeql-action*"] } }

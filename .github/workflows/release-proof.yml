@@ -142,7 +142,8 @@ jobs:
   measure:
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # Above the sum of the step limits below, as in the two other jobs with a cluster.
+    timeout-minutes: 350
     permissions: { contents: read }
     outputs:
       contracts: "${{ steps.contracts.outcome }}"
@@ -158,6 +159,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }
       - uses: ./.github/actions/proof-setup
+        timeout-minutes: 30
         with:
           runner-json: ${{ env.RUNNER_JSON }}
           about: "the previous release and the candidate were measured one after the other in the same job, on the same runner"
@@ -292,7 +294,7 @@ jobs:
   restarts:
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 200
     permissions: { contents: read }
     outputs:
       restarts: "${{ steps.restarts.outcome }}"
@@ -305,6 +307,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }
       - uses: ./.github/actions/proof-setup
+        timeout-minutes: 30
         with:
           runner-json: ${{ env.RUNNER_JSON }}
           about: "only the restart suite ran on this runner"
@@ -376,8 +379,9 @@ jobs:
   rollback:
     needs: plan
     runs-on: ubuntu-latest
-    # Above the sum of the step limits below: a step that hangs ends at its own limit, and the verdicts are still uploaded.
-    timeout-minutes: 200
+    # Above the sum of the limits of the setup, cluster and suite steps below: one of them that hangs ends at its own limit, and
+    # the verdicts are still uploaded.
+    timeout-minutes: 270
     permissions: { contents: read }
     outputs:
       rollback: "${{ steps.rollback.outcome }}"
@@ -395,6 +399,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }
       - uses: ./.github/actions/proof-setup
+        timeout-minutes: 30
         with:
           runner-json: ${{ env.RUNNER_JSON }}
           about: "the rollback suite, then the load limit of the candidate and of the previous release, on the same runner"
@@ -402,6 +407,7 @@ jobs:
       # ---- 1. Rollback to the previous release: a fresh cluster with no Ambit release
       - name: "Rollback cluster: kind on the runner"
         id: cluster_rollback
+        timeout-minutes: 10
         run: .github/scripts/proof-cluster.sh create
       - name: "Candidate: test/rollback.sh"
         id: rollback
@@ -425,12 +431,14 @@ jobs:
           kubectl -n ambit-system logs deploy/ambit-dex -c dex --tail=120 || true
       - name: "Rollback cluster: delete"
         if: ${{ !cancelled() && steps.cluster_rollback.outcome != 'skipped' }}
+        timeout-minutes: 10
         run: .github/scripts/proof-cluster.sh delete
 
       # ---- 2. The load limit of the candidate, on an upgraded cluster
       - name: "Candidate load cluster: kind on the runner"
         id: cluster_candidate
         if: ${{ !cancelled() }}
+        timeout-minutes: 10
         run: .github/scripts/proof-cluster.sh create
       - name: "Candidate load cluster: the previous release, then ambit upgrade"
         id: upgrade
@@ -450,6 +458,7 @@ jobs:
         run: test/stress.sh
       - name: "Candidate load cluster: delete"
         if: ${{ !cancelled() && steps.cluster_candidate.outcome != 'skipped' }}
+        timeout-minutes: 10
         run: .github/scripts/proof-cluster.sh delete
 
       # ---- 3. The load limit of the previous release: information beside the candidate's, never a pass rule
@@ -457,6 +466,7 @@ jobs:
         id: cluster_previous
         if: ${{ !cancelled() }}
         continue-on-error: true
+        timeout-minutes: 10
         run: .github/scripts/proof-cluster.sh create
       - name: "Previous load cluster: the previous release"
         id: install_previous
@@ -484,6 +494,7 @@ jobs:
       - name: "Previous load cluster: delete"
         if: ${{ !cancelled() && steps.cluster_previous.outcome != 'skipped' }}
         continue-on-error: true
+        timeout-minutes: 10
         run: .github/scripts/proof-cluster.sh delete
 
       - name: The end of the job (runner-rollback.json)
@@ -576,8 +587,7 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # actions: read: the jobs of this run, to tell a lost macOS runner from a failed attack test (proof-attack-result.sh)
-    permissions: { contents: read, actions: read }
+    permissions: { contents: read }
     env:
       SHA: ${{ needs.plan.outputs.sha }}
       PREVIOUS_TAG: ${{ needs.plan.outputs.previous }}
@@ -586,15 +596,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ needs.plan.outputs.sha }}", sparse-checkout: .github/scripts, persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true # a job that uploaded nothing: summary.json and the last step name the missing files
+        id: dl_measure
+        continue-on-error: true # summary.json still explains the run; the last step fails it
         with: { name: proof-measure, path: ambit-proven }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true # a job that uploaded nothing: summary.json and the last step name the missing files
+        id: dl_restarts
+        continue-on-error: true # summary.json still explains the run; the last step fails it
         with: { name: proof-restarts, path: ambit-proven }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true # a job that uploaded nothing: summary.json and the last step name the missing files
+        id: dl_rollback
+        continue-on-error: true # summary.json still explains the run; the last step fails it
         with: { name: proof-rollback, path: ambit-proven }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: dl_attack
         if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' }}
         continue-on-error: true
         with: { name: proof-attack, path: ambit-proven }
@@ -611,18 +625,11 @@ jobs:
           M_BENCH_CANDIDATE: ${{ needs.measure.outputs.bench-candidate }}
           ATTACK_PLAN: ${{ needs.plan.outputs.attack }}
           ATTACK_CALL: ${{ needs.attack-tests.result }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           # The report is the attack gate: proof-summary reads attack-results.json and fails on any failed case or item,
           # or on not_run cases/items without an owner-approved not_run reason. A missing report fails the same way.
           # The job result of the call of ci.yml also counts: summary.json cannot say attack passed when attack-tests
           # failed (for example a step after the last recorded case), so its real result is passed, not success.
-          # A lost macOS runner makes the call "abandoned" although the second try passed: the jobs of the run say which it was.
-          if [ "$ATTACK_PLAN" = true ] && [ "$ATTACK_CALL" != success ]; then
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate \
-              --jq '.jobs[] | [.name, .conclusion, (.steps | length)] | @tsv' > "$RUNNER_TEMP/jobs.tsv" &&
-              ATTACK_CALL=$(.github/scripts/proof-attack-result.sh "$ATTACK_CALL" "$RUNNER_TEMP/jobs.tsv")
-          fi
           attack=(--skipped "attack=packages AP6 and AP7 are not in this commit")
           if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi
           # last: an older candidate's plan script does not know measure_only and may say attack=true, but the attack jobs did not run
@@ -647,8 +654,13 @@ jobs:
           MEASURE: ${{ needs.measure.result }}
           RESTARTS: ${{ needs.restarts.result }}
           ROLLBACK: ${{ needs.rollback.result }}
+          # success is needed: a failed download (also a digest that does not match) leaves its extracted files in place
+          DOWNLOADS: "measure=${{ steps.dl_measure.outcome }} restarts=${{ steps.dl_restarts.outcome }} rollback=${{ steps.dl_rollback.outcome }}${{ needs.plan.outputs.attack == 'true' && !inputs.measure_only && format(' attack={0}', steps.dl_attack.outcome) || '' }}"
         run: |
           rc=0
+          for d in $DOWNLOADS; do
+            [ "${d#*=}" = success ] || { echo "::error::the download of proof-${d%=*} ended with ${d#*=}"; rc=1; }
+          done
           [ "$SUMMARY" = success ] || { echo "::error::summary.json: at least one suite failed (see the step above and the job summary)"; rc=1; }
           for j in "measure=$MEASURE" "restarts=$RESTARTS" "rollback=$ROLLBACK"; do
             [ "${j#*=}" = success ] || { echo "::error::the ${j%=*} job ended with ${j#*=}"; rc=1; }

@@ -101,7 +101,7 @@ test('the page shows one Server example with the documented temporary folder fie
 test('the page is listed in the menu, the footer and llms.txt, and uses none of the forbidden phrases', () => {
   assert.ok(config.includes("{to: '/servers-tested', label: 'Servers we tested'}"), 'navbar menu entry');
   assert.ok(config.includes("{label: 'Servers we tested', to: '/servers-tested'}"), 'footer entry');
-  assert.ok(llms.includes('https://ambitproject.dev/servers-tested'), 'llms.txt entry');
+  assert.match(llms, /^- \[Servers we tested\]\(https:\/\/ambitproject\.dev\/servers-tested\):/m, 'llms.txt entry');
   for (const bad of ['supports 108 servers', 'certified', 'compatible with all', 'supports MCP 2026-07-28']) {
     assert.ok(!page.toLowerCase().includes(bad.toLowerCase()), `page includes "${bad}"`);
   }

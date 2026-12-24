@@ -535,6 +535,13 @@
     },
     "status": 200
   },
+  "/api/me/budget": {
+    "body": {
+      "budgets": [],
+      "countsMissing": false
+    },
+    "status": 200
+  },
   "/api/models": {
     "body": [
       {
@@ -603,7 +610,34 @@
     "body": {
       "accessMode": "enforce",
       "agents": [],
-      "budgets": [],
+      "budgets": [
+        {
+          "group": "eng",
+          "limits": [
+            {
+              "kind": "requests",
+              "limit": 100,
+              "per": "group",
+              "percent": 12,
+              "resetsAt": "2026-10-12T00:00:00Z",
+              "used": 12,
+              "window": "day"
+            },
+            {
+              "kind": "requests",
+              "limit": 10,
+              "per": "person",
+              "percent": 30,
+              "resetsAt": "2026-10-12T00:00:00Z",
+              "used": 3,
+              "window": "day"
+            }
+          ],
+          "message": "",
+          "name": "eng-budget",
+          "ready": "Unknown"
+        }
+      ],
       "connections": [
         {
           "app": "jira",

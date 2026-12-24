@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -77,8 +78,13 @@ type Reconciler struct {
 	toolsRead   map[types.UID]time.Time // when the last successful read of each Server's tools began (single worker, no lock)
 	toolsFailed map[types.UID]time.Time // when a Server's tools last failed to be read
 	restarts    restartState            // servers that refuse ServerProtocolVersion and their one restart (restart.go)
-	admitAt     map[types.UID]time.Time // when to ask a server that has not answered its MCP introduction again
-	admitWait   map[types.UID]time.Duration
+	// Events records what the controller did to a server's proxy (proxyrepair.go); nil: no events.
+	Events        record.EventRecorder
+	mcpServers    map[types.UID]*unstructured.Unstructured // each Server's own MCPServer, as this pass read it
+	repairWatches map[types.UID]repairWatch
+	repairTurns   repairTurns
+	admitAt       map[types.UID]time.Time // when to ask a server that has not answered its MCP introduction again
+	admitWait     map[types.UID]time.Duration
 	// ArgumentLimits is true when ambit-guard runs (protection on) and enforces argument limits.
 	ArgumentLimits bool
 	// Classifier is ambit-router, which labels prompts for routers of type LLM.
@@ -350,6 +356,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.Classifier.Deployment != "" { // availability of ambit-router sets classifierState
 		b = b.Watches(&appsv1.Deployment{}, all)
+	}
+	if r.ListTools != nil { // a replaced pod of a server or its proxy is read at once (proxyrepair.go)
+		b = b.Watches(&corev1.Pod{}, all, builder.WithPredicates(podChanged))
 	}
 	// Generated objects: status changes (agentgateway or ToolHive accepting them) and manual edits both matter.
 	for _, gvk := range generatedGVKs {
@@ -880,6 +889,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	}
 	seen := map[types.UID]bool{}
 	var noReader []v1.Server
+	r.repairTurns.begin()
 	for i := range servers.Items {
 		s := &servers.Items[i]
 		seen[s.UID] = true
@@ -895,6 +905,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		} else if fc, ok := frontDoorRefused[s.Name]; ok {
 			c = fc
 		}
+		restartedAt := "" // when Ambit last restarted this server's proxy (proxyrepair.go)
 		// Ready means its tools are available: an image server ToolHive runs is listed only once it has answered.
 		if s.Spec.URL == "" && c.Status == metav1.ConditionTrue && !meta.IsStatusConditionTrue(s.Status.Conditions, "Serving") {
 			c = cond(metav1.ConditionUnknown, "Starting", "running in ToolHive; its tools appear once its MCP server answers")
@@ -904,6 +915,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			var tc *metav1.Condition
 			var chosen bool
 			asked := r.restarts.wanted[s.UID]
+			step := r.repairBefore(ctx, *s)
 			next.Status.Tools, next.Status.ClashingTools, tc, chosen = r.readTools(ctx, *s)
 			if w := r.restarts.wanted[s.UID]; w != "" && w != asked {
 				due(r.now()) // the objects of this pass are applied already
@@ -935,8 +947,20 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			if n := pinTools(next); n > 0 {
 				logger.Info("approvals made before 0.5.0 moved to the new tool fingerprint", "server", s.Name, "tools", n)
 			}
+			state, err := r.repairAfter(ctx, *s, step, due)
+			if err != nil { // the next pass tries again; the status below is still written
+				statusErrs = append(statusErrs, err)
+			}
+			c, restartedAt = r.repairCondition(*s, state, step.proxy, c, due), state.RestartedAt
 		} else {
 			meta.RemoveStatusCondition(&next.Status.Conditions, "ToolsRead")
+		}
+		if restartedAt == "" && r.mcpServers[s.UID] != nil {
+			restartedAt = readRepair(r.mcpServers[s.UID]).RestartedAt
+		}
+		if restartedAt != "" {
+			meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{Type: "ProxyRestarted", Status: metav1.ConditionTrue,
+				Reason: "ServerReplaced", Message: proxyRestartedMessage(restartedAt), ObservedGeneration: s.Generation})
 		}
 		// A server that refuses the version Ambit asks in: the gateway cannot open a session with it, whatever ToolHive says.
 		var until time.Time
@@ -954,6 +978,10 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			// on the retry instead of reusing the stored list until the next refresh.
 			delete(r.toolsRead, s.UID)
 			statusErrs = append(statusErrs, err)
+		} else if c.Reason == "ProxyRestartsStopped" || c.Reason == "ProxyNotRestarted" {
+			if old := meta.FindStatusCondition(saved.Items[i].Status.Conditions, "Ready"); old == nil || old.Reason != c.Reason {
+				r.event(s, corev1.EventTypeWarning, c.Reason, c.Message)
+			}
 		}
 	}
 	r.setWaitingReader(noReader)
@@ -962,6 +990,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	}
 	maps.DeleteFunc(r.admitWait, func(uid types.UID, _ time.Duration) bool { return !seen[uid] })
 	r.restarts.forget(seen)
+	maps.DeleteFunc(r.repairWatches, func(uid types.UID, _ repairWatch) bool { return !seen[uid] })
 	first := map[string]string{} // group -> the Budget that governs it (first by name)
 	sort.Slice(budgets.Items, func(i, j int) bool { return budgets.Items[i].Name < budgets.Items[j].Name })
 	for i := range budgets.Items {
@@ -1436,6 +1465,7 @@ func (r *Reconciler) markRunning(ctx context.Context, servers []v1.Server) (time
 	verdict := map[string]metav1.Condition{}
 	owner := map[string]types.UID{}
 	r.restarts.done = map[types.UID]string{}
+	r.mcpServers = map[types.UID]*unstructured.Unstructured{}
 	for i := range list.Items {
 		o := &list.Items[i]
 		if o.GetDeletionTimestamp() != nil { // a deleted Server's object, still being removed: its pod is not ours
@@ -1446,6 +1476,9 @@ func (r *Reconciler) markRunning(ctx context.Context, servers []v1.Server) (time
 			if ref.Kind == "Server" {
 				owner[o.GetName()] = ref.UID
 				r.restarts.done[ref.UID] = readRestartEnv(o)
+				if o.GetName() == ref.Name { // another object with the same owner is not the Server's proxy
+					r.mcpServers[ref.UID] = o
+				}
 			}
 		}
 	}

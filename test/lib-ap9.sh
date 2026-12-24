@@ -6,6 +6,40 @@
 # has the id container-PART.
 AP9_RESTARTS_DEFAULT_STOPS="gateway guard collector clickhouse clickhouse:12m collector+clickhouse console controller kill:gateway kill:collector"
 
+# ap9_wait_stable_pods: returns when every Ambit pod (name ambit*, not a finished job) has been ready, with no
+# container restart and no new pod, for STABLE_PODS_SECONDS (60). After STABLE_PODS_TIMEOUT (300) it names the pod
+# that was not stable and returns 1.
+ap9_wait_stable_pods() {
+  local need=${STABLE_PODS_SECONDS:-60} limit=${STABLE_PODS_TIMEOUT:-300} poll=${AP9_WAIT_POLL:-2}
+  local started=$SECONDS since=$SECONDS prev="" now bad last="the pods could not be read"
+  while (( SECONDS - started < limit )); do
+    if now=$(kubectl -n "$NS" get pods -o json 2>/dev/null | python3 -c 'import json, sys
+for p in json.load(sys.stdin)["items"]:
+    m, s = p["metadata"], p.get("status") or {}
+    if not m["name"].startswith("ambit") or s.get("phase") == "Succeeded":
+        continue
+    ready = "deletionTimestamp" not in m and any(c["type"] == "Ready" and c["status"] == "True" for c in s.get("conditions") or [])
+    print(m["name"], m["uid"], sum(c.get("restartCount", 0) for c in s.get("containerStatuses") or []), "ready" if ready else "notready")') && [[ -n "$now" ]]; then
+      bad=$(awk '$4=="notready"{print $1; exit}' <<<"$now")
+      if [[ -n "$bad" ]]; then
+        last=$bad; since=$SECONDS
+      elif [[ "$now" != "$prev" ]]; then
+        if [[ -n "$prev" ]]; then last=$(diff <(printf '%s\n' "$prev") <(printf '%s\n' "$now") | awk '/^[<>]/{print $2; exit}'); fi
+        since=$SECONDS
+      elif (( SECONDS - since >= need )); then
+        echo "  every Ambit pod was ready without a restart for ${need}s (waited $((SECONDS - started))s)"
+        return 0
+      fi
+      prev=$now
+    else
+      since=$SECONDS; prev=""
+    fi
+    sleep "$poll"
+  done
+  echo "not stable after ${limit}s: $last"
+  return 1
+}
+
 # ap9_load_tag ID: the tag the restart load uses in its session header value and file names (also the result files under
 # $OUT: the artifact upload refuses a colon and a few other characters). The gateway
 # records a session id only when it has the characters A-Z a-z 0-9 - _ .; every other character becomes "-".
@@ -855,7 +889,7 @@ helm_rollback_try() {
 # shellcheck disable=SC2034
 ap9_wait_records() { # wid hashes_file ws we
   local wid=$1 hf=$2 ws=$3 we=$4
-  local dispatched=0 sql="" end=$((SECONDS + DRAIN_TIMEOUT)) stable=0 prev_sig="" prev_drained=false
+  local dispatched=0 sql="" started=$SECONDS end=$((SECONDS + DRAIN_TIMEOUT)) stable=0 prev_sig="" prev_drained=false
   local poll=${AP9_WAIT_POLL:-2}
   local confirmed=false drained=false qerr=0 merr=0
   local matched_rows="" matched_distinct="" duplicate_rows="" duplicate_hashes="" unrelated_rows=""
@@ -913,5 +947,7 @@ ap9_wait_records() { # wid hashes_file ws we
   done
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$wid" "$dispatched" "${matched_rows:-}" \
     "${matched_distinct:-}" "${duplicate_rows:-}" "${duplicate_hashes:-}" "${unrelated_rows:-}" "$confirmed" "$drained" "$qerr" "$merr" >> "$RAW/counts.tsv"
-  echo "  $wid: dispatched=$dispatched matched=${matched_rows:-?}/${matched_distinct:-?} dup=${duplicate_rows:-?} unrelated=${unrelated_rows:-?} confirmed=$confirmed drained=$drained query_errors=$qerr metrics_errors=$merr"
+  local took=$((SECONDS - started))
+  printf '%s\t%s\t%s\n' "$wid" "$took" "$confirmed" >> "$RAW/settle.tsv"
+  echo "  $wid: dispatched=$dispatched matched=${matched_rows:-?}/${matched_distinct:-?} dup=${duplicate_rows:-?} unrelated=${unrelated_rows:-?} confirmed=$confirmed drained=$drained query_errors=$qerr metrics_errors=$merr settled_after=${took}s"
 }

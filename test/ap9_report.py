@@ -850,6 +850,31 @@ def whole_seconds(t):
     return int(t.replace(microsecond=0).timestamp())
 
 
+def read_settle_file(path):
+    """The seconds each window needed to settle, written by ap9_wait_records: wid seconds confirmed."""
+    return {cols[0]: int(cols[1]) for cols in read_tsv(path) if len(cols) >= 2 and cols[1].isdigit()}
+
+
+def split_gaps_before_suite(gap_status, quiet_started):
+    """Takes the audit-gap records that ended before the quiet time started out of gap_status and returns them: they
+    are from before this suite (the stress suite before can leave the gateway being killed). Record times have whole
+    seconds, so a record that ends in the same second counts as during the suite."""
+    first = parse_time(quiet_started) if quiet_started else None
+    before = {}
+    if first is None:
+        return []
+    for st in gap_status.values():
+        kept = []
+        for g in st["gaps"]:
+            to_dt = parse_time(g.get("to"))
+            if to_dt is not None and whole_seconds(to_dt) < whole_seconds(first):
+                before[g.get("id")] = {k: g.get(k) for k in ("id", "part", "reason", "from", "to")}
+            else:
+                kept.append(g)
+        st["gaps"] = kept
+    return sorted(before.values(), key=lambda g: (g["from"] or "", g["id"] or ""))
+
+
 def cmd_restarts(args):
     with open(args.meta, encoding="utf-8") as f:
         meta = json.load(f)
@@ -1003,6 +1028,12 @@ def cmd_restarts(args):
     gap_status = read_gaps_file(args.gaps) if args.gaps and os.path.exists(args.gaps) else {}
     matched_status = read_matched_file(args.matched) if args.matched and os.path.exists(args.matched) else {}
     console_status = read_console_file(args.console) if args.console and os.path.exists(args.console) else {}
+    settle = read_settle_file(args.settle) if args.settle and os.path.exists(args.settle) else {}
+    quiet_started = next((windows[w]["window_started"] for w in order if windows[w]["kind"] == "quiet"), "")
+    gaps_before = split_gaps_before_suite(gap_status, quiet_started)
+    for g in gaps_before:
+        print(f"audit-gap record from before the suite (information): {g['part']}/{g['reason']} from {g['from']} "
+              f"to {g['to']} ({g['id']})")
 
     out_windows = []
     totals = {"calls_sent": 0, "calls_skipped": 0, "completed": 0, "errors": 0, "statuses": {},
@@ -1170,6 +1201,7 @@ def cmd_restarts(args):
             "query_errors": c["query_errors"],
             "metrics_errors": c["metrics_errors"],
             "incomplete_count": not confirmed,
+            "settle_seconds": settle.get(wid),
             "load_errors": w["load_errors"],
             "hash_errors": w["hash_errors"],
             "dispatch_time_errors": w["dispatch_time_errors"],
@@ -1584,6 +1616,7 @@ def cmd_restarts(args):
     doc["quiet"] = quiet
     doc["stops"] = out_windows
     doc["totals"] = totals
+    doc["audit_gap_records_before_suite"] = {"count": len(gaps_before), "records": gaps_before}
     doc["format_version"] = 2 if current_format else None
     doc["allow_duplicates"] = allow_duplicates
     if allow_duplicates is True:
@@ -3521,6 +3554,7 @@ def main():
     pr.add_argument("--gaps", default="", help="TSV of per-window audit-gap query results (wid ok / wid gap ... / wid error ...)")
     pr.add_argument("--matched", default="", help="TSV of per-window matched hash lists (wid ok / wid hash H / wid error ...)")
     pr.add_argument("--console", default="", help="TSV of per-window console refusal record counts (wid ok records suppressed)")
+    pr.add_argument("--settle", default="", help="TSV of the seconds each window needed to settle (wid seconds confirmed)")
     pr.add_argument("--meta", required=True)
     pr.add_argument("--out", required=True)
     pr.set_defaults(func=cmd_restarts)

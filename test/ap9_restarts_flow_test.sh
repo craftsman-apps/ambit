@@ -106,6 +106,47 @@ row=$(cat "$RAW/counts.tsv")
 check "dup: confirmed with the late duplicate" "$(printf '%s' "$row" | awk -F'\t' '{print $2" "$3" "$4" "$5" "$8}')" "2 3 2 1 true"
 check "dup: polled past the late duplicate" "$([[ $(cat "$POLLS_FILE") -ge 6 ]] && echo yes || echo no)" yes
 
+# The time each window needed to settle is printed and stored.
+start_counts settle
+printf '2\t2\t0\t0\t0\n' > "$CH_ROWS"
+: > "$RAW/settle.tsv"
+out=$(DRAIN_STABLE=2 ap9_wait_records settle "$HASHES" '2026-12-16 00:00:00.000000' '2026-12-16 00:00:20.000000')
+check "settle: seconds and confirmed are stored" "$(awk -F'\t' '$1=="settle" && $2 ~ /^[0-9]+$/ && $2>=2 && $3=="true"' "$RAW/settle.tsv" | wc -l | tr -d ' ')" 1
+check_contains "settle: the time is printed" "$out" "settled_after="
+
+# The stable-pod wait before the suite: every ambit pod ready, no restart and no new pod for STABLE_PODS_SECONDS.
+pod_json() { # name restarts ready
+  printf '{"metadata":{"name":"%s","uid":"u-%s"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"%s"}],"containerStatuses":[{"restartCount":%s}]}}' "$1" "$1" "$3" "$2"
+}
+# kubectl stub: the n-th call prints $TMP/pods.n, then the last file again.
+kubectl() {
+  local n; n=$(cat "$TMP/pod-calls" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$TMP/pod-calls"
+  while [[ ! -f "$TMP/pods.$n" ]] && (( n > 1 )); do n=$((n - 1)); done
+  cat "$TMP/pods.$n"
+}
+pods() { # call, restarts of the gateway, ready of the gateway
+  printf '{"items":[%s,%s,{"metadata":{"name":"ambit-backup-1","uid":"j"},"status":{"phase":"Succeeded"}},%s]}' \
+    "$(pod_json ambit-5b4-x "$2" "$3")" "$(pod_json ambit-console-1 0 True)" "$(pod_json crm-1 0 False)" > "$TMP/pods.$1"
+}
+stable_wait() { # sets rc, out and took
+  local start=$SECONDS
+  echo 0 > "$TMP/pod-calls"; rc=0
+  out=$(NS=ambit-system STABLE_PODS_SECONDS=2 STABLE_PODS_TIMEOUT=6 ap9_wait_stable_pods 2>&1) || rc=$?
+  took=$((SECONDS - start))
+}
+rm -f "$TMP"/pods.*; pods 1 0 True; stable_wait
+check "stable: ready pods pass (a fixture pod and a finished job do not count)" "$rc" 0
+check "stable: not before the stable time" "$([[ $took -ge 2 ]] && echo yes || echo no)" yes
+rm -f "$TMP"/pods.*; pods 1 0 True; pods 2 1 True; stable_wait
+check "stable: a restart starts the time again, then it passes" "$rc" 0
+rm -f "$TMP"/pods.*; pods 1 3 False; stable_wait
+check "stable: a pod that is not ready fails at the limit" "$rc" 1
+check_contains "stable: the failure names the pod" "$out" "ambit-5b4-x"
+rm -f "$TMP"/pods.*; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do pods "$i" "$i" True; done; stable_wait
+check "stable: a pod that keeps restarting fails at the limit" "$rc" 1
+check_contains "stable: the failure names the restarting pod" "$out" "ambit-5b4-x"
+unset -f kubectl
+
 # Unrelated traffic rows in the window are counted separately and never counted as our records.
 start_counts unrelated
 printf '2\t2\t0\t0\t5\n' > "$CH_ROWS"
@@ -294,6 +335,7 @@ cat > "$STUB/test/lib-ap9.sh" <<'LIBAP9'
 AP9_RESTARTS_DEFAULT_STOPS="gateway guard collector clickhouse clickhouse:12m collector+clickhouse console controller kill:gateway kill:collector"
 ap9_load_tag() { local t=$1; LC_ALL=C; printf '%s' "${t//[^A-Za-z0-9_-]/-}"; }
 ap9_require_kind_cluster() { :; }
+ap9_wait_stable_pods() { echo stable-wait >> "$STUB_STATE/kubectl.calls"; [[ -z "${STUB_PODS_UNSTABLE:-}" ]]; }
 ap9_chart_version() { echo 0.0.1; }
 ap9_check_chart_deps() { :; }
 ap9_candidate_commit() { echo stubcommit; }
@@ -498,6 +540,22 @@ check "ok: pass true" "$(json_field "$STUB/out-ok/restarts.json" pass)" True
 check "ok: planned true" "$(json_field "$STUB/out-ok/restarts.json" stops.0.planned)" True
 check "ok: allow_duplicates true" "$(json_field "$STUB/out-ok/restarts.json" allow_duplicates)" True
 check "ok: gap measured and console not measured is reported" "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("yes" if d["stops"][0]["gap_ok"] is True and any("console records: not measured" in x for x in d["not_measured"]) else "no")' "$STUB/out-ok/restarts.json")" yes
+
+# The wait for stable pods comes before the first load; a failure stops the suite before any load.
+first_line() { grep -n -m1 -- "$1" "$STUB/state-ok/kubectl.calls" | cut -d: -f1; }
+waited=$(first_line stable-wait); loaded=$(first_line nohup)
+check "ok: the stable-pod wait comes before the first load" "$([[ -n $waited && -n $loaded ]] && (( waited < loaded )) && echo yes || echo no)" yes
+rc=0
+run_restarts unstable STUB_PODS_UNSTABLE=1 || rc=$?
+check "unstable: the suite fails" "$([[ $rc != 0 ]] && echo yes || echo no)" yes
+check "unstable: no load was started" "$(grep -c nohup "$STUB/state-unstable/kubectl.calls" 2>/dev/null)" 0
+check "unstable: no verdict" "$([[ -e "$STUB/out-unstable/restarts.json" ]] && echo exists || echo gone)" gone
+
+# The default limit for a count to settle is 300 s.
+rc=0
+run_restarts draindefault DRAIN_TIMEOUT= || rc=$?
+check "draindefault: exit code 0" "$rc" 0
+check "draindefault: drain timeout 300" "$(json_field "$STUB/out-draindefault/restarts.json" settings.drain_timeout_seconds)" 300
 
 # A successful kill: planned false and the container end time recorded.
 rc=0

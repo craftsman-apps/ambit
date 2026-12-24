@@ -809,7 +809,8 @@ def test_restarts_rules(tmp):
 
 
 
-def restarts_stops_case(tmp, name, stops):
+def restarts_stops_case(tmp, name, stops, quiet_window=("2026-12-23 15:59:00.000000", "2026-12-23 15:59:10.000000"),
+                        quiet_gaps=(), settle=None):
     """Build a quiet run and several stops in tmp/name for the audit-gap ownership tests."""
     d = os.path.join(tmp, name)
     os.makedirs(d, exist_ok=True)
@@ -848,10 +849,13 @@ def restarts_stops_case(tmp, name, stops):
             f.write("quiet\thash\t%s\n" % h)
     with open(gaps, "w", encoding="utf-8") as f:
         f.write("quiet\tok\n")
+        for g in quiet_gaps:
+            f.write("quiet\tgap\t%s\t%s\t%s\t%s\t%s\t2026-12-23 10:00:00.000000\n" % (
+                g["id"], g["part"], g["reason"], g["from"], g["to"]))
     open(console, "w", encoding="utf-8").close()
     with open(manifest, "w", encoding="utf-8") as f:
         f.write("\t".join(["quiet", "quiet", "none", "", "quietrun", "", "", "",
-                           "2026-12-23 15:59:00.000000", "2026-12-23 15:59:10.000000", "", "", "", "", "", "", ""]) + "\n")
+                           quiet_window[0], quiet_window[1], "", "", "", "", "", "", ""]) + "\n")
     with open(stats, "a", encoding="utf-8") as fs, open(counts, "a", encoding="utf-8") as fc, \
             open(matched, "a", encoding="utf-8") as fm, open(gaps, "a", encoding="utf-8") as fg, \
             open(console, "a", encoding="utf-8") as fco, open(manifest, "a", encoding="utf-8") as fman:
@@ -890,9 +894,60 @@ def restarts_stops_case(tmp, name, stops):
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta, f)
     out = os.path.join(d, "restarts.json")
-    run("restarts", "--manifest", manifest, "--stats", stats, "--counts", counts, "--matched", matched,
-        "--gaps", gaps, "--console", console, "--meta", meta_path, "--out", out)
-    return load(out), out
+    extra = []
+    if settle is not None:
+        sp_path = os.path.join(d, "settle.tsv")
+        with open(sp_path, "w", encoding="utf-8") as f:
+            f.write(settle)
+        extra = ["--settle", sp_path]
+    printed = run("restarts", "--manifest", manifest, "--stats", stats, "--counts", counts, "--matched", matched,
+                  "--gaps", gaps, "--console", console, "--meta", meta_path, "--out", out, *extra)
+    return load(out), printed
+
+
+def test_restarts_gaps_before_the_suite(tmp):
+    # Run 51463197007: the stress suite before ended with the gateway OOM-killed; its three records ended before the
+    # quiet time of the restart suite started (00:33:45.7) and were in the query window of quiet, gateway and guard.
+    def rec(n, frm, to):
+        return {"id": "48efb0d8-f31f-45b5-8476-52f424395ebd/agentgateway/%d" % n, "part": "gateway",
+                "reason": "unclean-stop", "from": frm, "to": to}
+    old = [rec(1798072368, "2026-12-24T00:32:45Z", "2026-12-24T00:32:48Z"),
+           rec(1798072375, "2026-12-24T00:32:52Z", "2026-12-24T00:32:55Z"),
+           rec(1798072391, "2026-12-24T00:33:08Z", "2026-12-24T00:33:11Z")]
+    quiet = ("2026-12-24 00:33:45.728917", "2026-12-24 00:34:19.290492")
+
+    def stops(extra=()):
+        return [{"id": "gateway", "method": "delete-pod", "target": "gateway", "ws": "2026-12-24 00:36:53.000000",
+                 "we": "2026-12-24 00:37:50.000000", "stop_started": "2026-12-24T00:37:09Z", "gaps": old + list(extra)},
+                {"id": "guard", "method": "delete-pod", "target": "guard", "ws": "2026-12-24 00:40:31.000000",
+                 "we": "2026-12-24 00:41:20.000000", "stop_started": "2026-12-24T00:40:46Z", "gaps": old + list(extra)}]
+
+    d, printed = restarts_stops_case(tmp, "gap-before", stops(), quiet_window=quiet, quiet_gaps=old)
+    info = d.get("audit_gap_records_before_suite") or {}
+    check(d["pass"] is True, f"records from before the quiet time do not fail the suite: {d['reason']}")
+    check(info.get("count") == 3 and [r["from"] for r in info.get("records", [])] == [g["from"] for g in old]
+          and info["records"][0] == old[0], f"the records before the suite are in the result: {info}")
+    check(d["totals"]["audit_gap_records"] == 0 and all(s["gap_records_count"] == 0 for s in d["stops"]),
+          "they are counted at no stop")
+    check(all(g["from"] in printed and g["to"] in printed for g in old) and "gateway/unclean-stop" in printed,
+          f"the records before the suite are printed: {printed}")
+
+    # A record that ends after the quiet time started and belongs to no stop still fails, also when it began before
+    # it, and also when it ends in the same second (record times have whole seconds).
+    for name, to in (("gap-across", "2026-12-24T00:33:46Z"), ("gap-same-second", "2026-12-24T00:33:45Z")):
+        late = rec(1798072400, "2026-12-24T00:33:40Z", to)
+        d, _ = restarts_stops_case(tmp, name, stops([late]), quiet_window=quiet, quiet_gaps=old + [late])
+        check(d["pass"] is False and "1798072400" in d["reason"] and "belongs to no stop" in d["reason"]
+              and "1798072391" not in d["reason"] and d["audit_gap_records_before_suite"]["count"] == 3,
+              f"{name}: a record that ends after the start still fails: {d['reason']}")
+
+    # The settle time of every window is stored.
+    d, _ = restarts_stops_case(tmp, "settle", stops(), quiet_window=quiet, quiet_gaps=old,
+                               settle="quiet\t41\ttrue\ngateway\t97\ttrue\nguard\t300\tfalse\n")
+    check(d["quiet"].get("settle_seconds") == 41
+          and [s.get("settle_seconds") for s in d["stops"]] == [97, 300],
+          f"settle seconds are stored: {d['quiet'].get('settle_seconds')} {[s.get('settle_seconds') for s in d['stops']]}")
+    check(d["audit_gap_records_before_suite"]["count"] == 3, "count is in the result")
 
 
 def test_restarts_gap_ownership(tmp):
@@ -945,9 +1000,10 @@ def test_restarts_gap_ownership(tmp):
           and d["totals"]["audit_gap_records"] == 2,
           f"the gateway kill record is not counted at the collector kill: {[(s['id'], [g['id'] for g in s['gap_records']]) for s in d['stops']]}")
 
-    # A record that began before every stop that lists it belongs to no stop: it is not lost silently, the run fails.
+    # A record that began before every stop that lists it, and ended after the quiet time started, belongs to no stop:
+    # it is not lost silently, the run fails.
     orphan = {"id": "gap-orphan", "part": "gateway", "reason": "unclean-stop",
-              "from": "2026-12-23T09:58:00Z", "to": "2026-12-23T09:58:02Z"}
+              "from": "2026-12-23T09:58:00Z", "to": "2026-12-23T10:00:02Z"}
     d, _ = restarts_case(tmp, "gap-orphan", dispatched=2, matched_rows=2, matched_distinct=2, gaps=[orphan])
     check(d["pass"] is False and "gap-orphan" in d["reason"] and "belongs to no stop" in d["reason"]
           and d["stops"][0]["gap_records_count"] == 0,
@@ -1979,6 +2035,7 @@ def main():
         test_restarts_writer(tmp)
         test_restarts_rules(tmp)
         test_restarts_gap_ownership(tmp)
+        test_restarts_gaps_before_the_suite(tmp)
         test_rollback_writer(tmp)
         test_upgrade_audit(tmp)
         test_controller_fields(tmp)

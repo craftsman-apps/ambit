@@ -64,7 +64,7 @@
 #   measure an upgrade from a previous release.
 # Settings (environment): RATE (25 per path, total 2*RATE), BEFORE (15 s of load before the stop), AFTER (30 s of load
 #   after the pod is Ready and SETTLE), SETTLE (5 s between Ready and the phase change), QUIET (20 s quiet run),
-#   DRAIN_TIMEOUT (120 s to wait for ClickHouse records to settle), DRAIN_STABLE (35 s of drained unchanged counts
+#   DRAIN_TIMEOUT (300 s to wait for ClickHouse records to settle), DRAIN_STABLE (35 s of drained unchanged counts
 #   accepted as settled), READY_TIMEOUT (300 s for a pod to be Ready), REQUEST_TIMEOUT (10s, a request that takes
 #   longer counts as a transport error), MAX_IN_FLIGHT (512; excess ticks are skipped and counted in calls_skipped),
 #   STOPS ("gateway guard collector clickhouse clickhouse:12m collector+clickhouse console controller kill:gateway
@@ -115,7 +115,9 @@ BEFORE=${BEFORE:-15}
 AFTER=${AFTER:-30}
 SETTLE=${SETTLE:-5}
 QUIET=${QUIET:-20}
-DRAIN_TIMEOUT=${DRAIN_TIMEOUT:-120}
+# The limit for a count to settle. After the 12 minute ClickHouse outage the collector waits up to 45 s for its next
+# try, then sends the backlog, and then the count must stay unchanged for DRAIN_STABLE (35 s).
+DRAIN_TIMEOUT=${DRAIN_TIMEOUT:-300}
 DRAIN_STABLE=${DRAIN_STABLE:-35}
 READY_TIMEOUT=${READY_TIMEOUT:-300}
 REQUEST_TIMEOUT=${REQUEST_TIMEOUT:-10s}
@@ -477,7 +479,9 @@ ap9_collector_metrics() {
 
 # --- quiet run: the same count with no pod stopped must lose 0 records and have no duplicates
 : > "$RAW/manifest.tsv"; : > "$RAW/stats.tsv"; : > "$RAW/counts.tsv"; : > "$RAW/summary.log"
-: > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"
+: > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"; : > "$RAW/settle.tsv"
+# The stress suite before can end with the gateway still being killed: its records must not fall into this suite.
+ap9_wait_stable_pods || fail "the Ambit pods are not stable before the quiet run"
 runid="${PREFIX}-quiet"
 echo "=== quiet run (${QUIET}s, no pod stopped)"
 quiet_error=""
@@ -739,7 +743,7 @@ python3 test/ap9_report.py meta --suite restarts --started "$STARTED" --finished
   --set candidate_image="$CANDIDATE_IMAGE" --set candidate_version="$CANDIDATE_VERSION" \
   --set audit="on (chart default)" --set out="$OUT" --out "$RAW/meta.json"
 python3 test/ap9_report.py restarts --manifest "$RAW/manifest.tsv" --stats "$RAW/stats.tsv" --counts "$RAW/counts.tsv" \
-  --gaps "$RAW/gaps.tsv" --matched "$RAW/matched.tsv" --console "$RAW/console.tsv" \
+  --gaps "$RAW/gaps.tsv" --matched "$RAW/matched.tsv" --console "$RAW/console.tsv" --settle "$RAW/settle.tsv" \
   --meta "$RAW/meta.json" --out "$OUT/restarts.json"
 python3 - "$OUT/restarts.json" <<'PY'
 import json, sys

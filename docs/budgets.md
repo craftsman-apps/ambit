@@ -287,7 +287,7 @@ sign-in).
 - When the counter store was emptied inside a window, a limit carries `countedSince` and the page says **Counted since**
   the time, as on the [Budgets page](#the-budgets-page).
 
-In a very small group, a person can work out the group's limit from their own calls between "almost used" and "reached".
+A person can work out the group's limit from their own calls between "almost used" and "reached" if nobody else calls in that time, and in a group of two they can also work out the use of the other person.
 
 The counter keys are read by exact key (one `MGET`, no `SCAN`): the key of a person limit carries the session's address.
 The values are the same counters that the gateway checks, so they show what a refusal is based on; answers that are still
@@ -307,9 +307,8 @@ unchanged, so a running count stays across the upgrade. Instead:
   otherwise it reports that limit's use as unknown. A count that a deleted Budget with such a name left in the same
   window is shown, because the gateway enforces it.
 - The admin Budgets page gives a key first to the limits of enforced Budgets (a real limit before the four daily patterns
-  read for display), and among them to the group with the longest name; when two enforced limits can write the same key,
-  both show the use as not known. In the example the group `eng_spend_week_user_ops` gets its own total, and group `eng`
-  shows no person `ops`.
+  read for display), and among them to the group with the longest name; when two enforced limits write the same key in
+  the store, both show the use as not known.
 
 ## Service accounts
 

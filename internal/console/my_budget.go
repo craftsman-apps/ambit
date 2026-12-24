@@ -97,31 +97,49 @@ func (h ownUseHistory) hidden(window string, now time.Time) bool {
 	return false
 }
 
-// erasureCacheTTL is how long the own-budget route keeps the pubkeys ConfigMap's salt and marks in memory. The plain
-// kube client is limited to 5 requests a second and is shared with erasures and key cleanup, so the Overview must not
-// spend a read for every open page.
-const erasureCacheTTL = 30 * time.Second
+// erasureCacheTTL is how long the own-budget route keeps the pubkeys ConfigMap's salt and marks in memory, and
+// erasureFailTTL how long it remembers a failed read. The plain kube client is limited to 5 requests a second and is
+// shared with erasures and key cleanup, so the Overview must not spend a read for every open page.
+const (
+	erasureCacheTTL = 30 * time.Second
+	erasureFailTTL  = 5 * time.Second
+)
 
-// erasureCache holds only the content of the pubkeys ConfigMap (the salt and the erased marks), never a person's history or
-// use. One call reads the ConfigMap while the others wait and then use the stored value.
+// erasureCache holds only the content of the pubkeys ConfigMap (the salt and the erased marks) or the error of a failed
+// read, never a person's history or use. One call reads the ConfigMap while the others wait and then use the stored result.
 type erasureCache struct {
 	mu      sync.Mutex
 	at      time.Time
 	erased  erasures
+	err     error
 	fetched bool
+	ok      bool
 }
 
 func (c *Catalog) cachedErasures(ctx context.Context) (erasures, error) {
 	c.erasureCache.mu.Lock()
 	defer c.erasureCache.mu.Unlock()
-	if c.erasureCache.fetched && time.Since(c.erasureCache.at) < erasureCacheTTL {
-		return c.erasureCache.erased, nil
+	if c.erasureCache.fetched {
+		ttl := erasureFailTTL
+		if c.erasureCache.ok {
+			ttl = erasureCacheTTL
+		}
+		if time.Since(c.erasureCache.at) < ttl {
+			if !c.erasureCache.ok {
+				return erasures{}, c.erasureCache.err
+			}
+			return c.erasureCache.erased, nil
+		}
 	}
-	erased, err := readErasures(ctx, c.Erased)
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	erased, err := readErasures(readCtx, c.Erased)
+	c.erasureCache.at, c.erasureCache.fetched = time.Now(), true
 	if err != nil {
+		c.erasureCache.ok, c.erasureCache.err, c.erasureCache.erased = false, err, erasures{}
 		return erasures{}, err
 	}
-	c.erasureCache.at, c.erasureCache.erased, c.erasureCache.fetched = time.Now(), erased, true
+	c.erasureCache.ok, c.erasureCache.err, c.erasureCache.erased = true, nil, erased
 	return erased, nil
 }
 

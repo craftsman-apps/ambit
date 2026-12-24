@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -860,6 +861,56 @@ func TestMyBudgetErasureReadIsConditionalAndCached(t *testing.T) {
 	}
 }
 
+// A failed read of the pubkeys ConfigMap is remembered for about 5 seconds too: 60 calls at once make one read, and
+// after 5 seconds the next call reads again.
+func TestMyBudgetErasureFailureIsCached(t *testing.T) {
+	f := newViewsFixture(t)
+	kube := kubefake.NewClientset()
+	var reads atomic.Int32
+	kube.PrependReactor("get", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.(k8stesting.GetAction).GetName() == capture.PubKeysConfigMap {
+			reads.Add(1)
+			return true, nil, errors.New("the pubkeys ConfigMap is not readable")
+		}
+		return false, nil, nil
+	})
+	f.cat.Erased = &CaptureKeys{Kube: kube, Namespace: testNS}
+	eng := aBudget("eng", v1.BudgetSpec{Group: "eng", UserRequestsPerDay: ptr.To[int64](10)})
+	f.setMyBudgets(t, map[string]string{}, eng)
+	f.oauthSignIn(t, viewerEmail, "eng")
+	reads.Store(0)
+	var wg sync.WaitGroup
+	codes := make(chan int, 60)
+	for range 60 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest("GET", "/api/me/budget", nil)
+			req.AddCookie(f.cookies["viewer"])
+			w := httptest.NewRecorder()
+			f.h.ServeHTTP(w, req)
+			codes <- w.Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	for code := range codes {
+		if code != http.StatusOK {
+			t.Errorf("call answered %d", code)
+		}
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("60 calls with a failing reader read the pubkeys ConfigMap %d times, want 1", got)
+	}
+	time.Sleep(5*time.Second + 100*time.Millisecond)
+	if got, body := myBudgetOf(t, f, f.cookies["viewer"]); len(got.Budgets) != 1 {
+		t.Fatalf("after the failure expires: %s", body)
+	}
+	if got := reads.Load(); got != 2 {
+		t.Errorf("after 5 seconds the next call read the pubkeys ConfigMap %d times, want 2", got)
+	}
+}
+
 // Finding 2: two enforced limits that can write the same key show the use as not known on both Budgets cards and on the
 // person page, not 0; when the other Budget is not enforced, the enforced limit shows the person's use.
 func TestBudgetViewTwoEnforcedLimitsOneKey(t *testing.T) {
@@ -895,6 +946,101 @@ func TestBudgetViewTwoEnforcedLimitsOneKey(t *testing.T) {
 	if len(p.Budgets) != 1 || p.Budgets[0].Limits[0].Used != nil || !p.Budgets[0].Limits[0].Unknown ||
 		useLines(p.Budgets[0].Limits) != "day requests person of 10: not known, resets 12-24 00:00" {
 		t.Fatalf("person page: %s", body)
+	}
+}
+
+// Two enforced Budgets whose names can collide (eng and eng_user with a person limit, or eng and eng_user_x with a group
+// limit) must not mark a limit unknown when no shared key is in the store: the Budgets page and the person pages show 4
+// and 9.
+func TestBudgetViewNoFalseUnknownWithoutSharedKey(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		other *v1.Budget
+	}{
+		{"each person", aBudget("eng-user", v1.BudgetSpec{Group: "eng_user", UserRequestsPerDay: ptr.To[int64](10)})},
+		{"whole group", aBudget("eng-user-x", v1.BudgetSpec{Group: "eng_user_x", GroupRequestsPerDay: ptr.To[int64](100)})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newViewsFixture(t)
+			f.oauthSignIn(t, viewerEmail, "eng")
+			f.oauthSignIn(t, ownerEmail, "eng")
+			eng := aBudget("eng", v1.BudgetSpec{Group: "eng", UserRequestsPerDay: ptr.To[int64](10)})
+			user := myBudgetLimit(t, eng, "user", "requests", "day")
+			data := map[string]string{
+				user.Key(budgetDomain, "eng", viewerEmail, myBudgetNow): "4",
+				user.Key(budgetDomain, "eng", ownerEmail, myBudgetNow):  "9",
+			}
+			f.setMyBudgets(t, data, eng, tc.other)
+			views := decodeAs[[]BudgetView](t, do(t, f.h, "GET", "/api/budgets", f.cookies["admin"], nil).Body.String())
+			found := false
+			for _, v := range views {
+				if v.Group != "eng" {
+					continue
+				}
+				found = true
+				l := limitAtBudget(t, v, "person", "day", "requests")
+				if l.Unknown {
+					t.Errorf("eng marked unknown without a shared key: %+v", l)
+				}
+				got := map[string]int64{}
+				for _, u := range l.Users {
+					got[u.Email] = int64(u.Used)
+				}
+				if len(got) != 2 || got[viewerEmail] != 4 || got[ownerEmail] != 9 {
+					t.Errorf("eng users = %v, want 4 and 9: %+v", got, l.Users)
+				}
+			}
+			if !found {
+				t.Fatalf("no eng budget in %+v", views)
+			}
+			for email, want := range map[string]string{
+				viewerEmail: "day requests person of 10: 4 (40%), resets 12-24 00:00",
+				ownerEmail:  "day requests person of 10: 9 (90%), resets 12-24 00:00",
+			} {
+				_, p, body := f.personPage(t, f.person[email])
+				if len(p.Budgets) != 1 || useLines(p.Budgets[0].Limits) != want {
+					t.Errorf("person page %s: %s", email, body)
+				}
+			}
+		})
+	}
+}
+
+// A shared key in the store marks its limit unknown, but the other people of a person limit stay in the list and on
+// their own person page; only this person, who is not in the list, is not known.
+func TestBudgetViewSharedKeyKeepsOtherPeople(t *testing.T) {
+	f := newViewsFixture(t)
+	f.oauthSignIn(t, viewerEmail, "eng")
+	f.oauthSignIn(t, ownerEmail, "eng")
+	eng := aBudget("eng", v1.BudgetSpec{Group: "eng", UserRequestsPerDay: ptr.To[int64](10)})
+	other := aBudget("other", v1.BudgetSpec{Group: "eng_user_viewer@example.com", GroupRequestsPerDay: ptr.To[int64](100)})
+	user := myBudgetLimit(t, eng, "user", "requests", "day")
+	shared := user.Key(budgetDomain, "eng", viewerEmail, myBudgetNow)
+	if shared != myBudgetLimit(t, other, "group", "requests", "day").Key(budgetDomain, other.Spec.Group, "", myBudgetNow) {
+		t.Fatal("the test setup did not collide the keys")
+	}
+	data := map[string]string{
+		shared: "50",
+		user.Key(budgetDomain, "eng", ownerEmail, myBudgetNow): "9",
+	}
+	f.setMyBudgets(t, data, eng, other)
+	views := decodeAs[[]BudgetView](t, do(t, f.h, "GET", "/api/budgets", f.cookies["admin"], nil).Body.String())
+	for _, v := range views {
+		if v.Group != "eng" {
+			continue
+		}
+		l := limitAtBudget(t, v, "person", "day", "requests")
+		if !l.Unknown || len(l.Users) != 1 || l.Users[0].Email != ownerEmail || l.Users[0].Used != 9 {
+			t.Errorf("eng person limit: %+v", l)
+		}
+	}
+	_, p, body := f.personPage(t, f.person[viewerEmail])
+	if len(p.Budgets) != 1 || p.Budgets[0].Limits[0].Used != nil || useLines(p.Budgets[0].Limits) != "day requests person of 10: not known, resets 12-24 00:00" {
+		t.Errorf("viewer person page: %s", body)
+	}
+	_, p, body = f.personPage(t, f.person[ownerEmail])
+	if len(p.Budgets) != 1 || useLines(p.Budgets[0].Limits) != "day requests person of 10: 9 (90%), resets 12-24 00:00" {
+		t.Errorf("owner person page: %s", body)
 	}
 }
 

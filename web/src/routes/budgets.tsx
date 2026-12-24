@@ -52,28 +52,30 @@ export function BudgetNotes({ b }: { b: Pick<BudgetView, "ready" | "message" | "
 // use of the person whose page it is on, and no list of people.
 export function Limit({ l, missing, onePerson }: { l: BudgetLimit; missing: boolean; onePerson?: boolean }) {
   const users = l.users ?? [];
-  const unknown = !!l.unknown || missing;
+  const unknown = !!l.unknown;
   const person = (u: (typeof users)[number]) => (
     <li key={u.email} className="flex flex-wrap items-center justify-between gap-2"><span className="break-all">{u.email}</span><Used l={l} used={u.used} percent={u.percent} /></li>
   );
+  const people = <>
+    <ul className="space-y-1">{users.slice(0, SHOWN).map(person)}</ul>
+    {users.length > SHOWN && (
+      <details>
+        <summary className="cursor-pointer text-small text-accent-text">{users.length - SHOWN} more {users.length - SHOWN === 1 ? "person" : "people"}</summary>
+        <ul className="mt-1 space-y-1">{users.slice(SHOWN).map(person)}</ul>
+      </details>
+    )}
+  </>;
   return (
     <li className="space-y-1 py-2" data-testid="limit">
       <h3 className="font-medium">{limitTitle(l)}</h3>
       {l.per === "group" || onePerson
-        ? <div>{!unknown && l.used != null ? <Used l={l} used={l.used} percent={l.percent ?? 0} /> : <span className="text-small text-muted">{limitText(l)}{(unknown || onePerson) && ", use not known"}</span>}</div>
-        : unknown
-        ? <p className="text-small text-muted" data-testid="limit-unknown">Use not known.</p>
-        : users.length === 0 ? <p className="text-small text-muted">Nobody has used it in this window.</p> : (
-          <>
-            <ul className="space-y-1">{users.slice(0, SHOWN).map(person)}</ul>
-            {users.length > SHOWN && (
-              <details>
-                <summary className="cursor-pointer text-small text-accent-text">{users.length - SHOWN} more {users.length - SHOWN === 1 ? "person" : "people"}</summary>
-                <ul className="mt-1 space-y-1">{users.slice(SHOWN).map(person)}</ul>
-              </details>
-            )}
-          </>
-      )}
+        ? <div>{l.used != null && !missing ? <Used l={l} used={l.used} percent={l.percent ?? 0} /> : <span className="text-small text-muted">{limitText(l)}{(missing || unknown || onePerson) && ", use not known"}</span>}</div>
+        : <>
+            {!missing && users.length > 0 && people}
+            {missing ? <p className="text-small text-muted" data-testid="limit-unknown">Use not known.</p>
+              : unknown ? <p className="text-small text-muted" data-testid="limit-unknown">The use of somebody is not known.</p>
+              : users.length === 0 ? <p className="text-small text-muted">Nobody has used it in this window.</p> : null}
+          </>}
       <p className="text-small text-muted">Resets {when(l.resetsAt)} ({yours(l.resetsAt)} your time).{l.countedSince && ` Counted since ${when(l.countedSince)}.`}</p>
     </li>
   );

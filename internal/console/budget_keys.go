@@ -88,56 +88,16 @@ type assignedCounters struct {
 	unknown map[limitID]bool
 }
 
-// patternsCollide says whether two real key patterns can write the same key string. Group keys are exact, person keys are
-// a prefix and a suffix around the person; two person patterns meet when one prefix is a prefix of the other (a group name
-// that runs into the other group's name and user key) and their window suffixes end alike.
-func patternsCollide(a, b keyPattern) bool {
-	switch {
-	case a.scope == "group" && b.scope == "group":
-		return a.exact == b.exact
-	case a.scope == "group":
-		_, ok := b.match(a.exact)
-		return ok
-	case b.scope == "group":
-		_, ok := a.match(b.exact)
-		return ok
-	}
-	if a.prefix == b.prefix && a.suffix == b.suffix {
-		return true
-	}
-	if (strings.HasPrefix(a.prefix, b.prefix) || strings.HasPrefix(b.prefix, a.prefix)) &&
-		(strings.HasSuffix(a.suffix, b.suffix) || strings.HasSuffix(b.suffix, a.suffix)) {
-		return true
-	}
-	return false
-}
-
 // assignCounters gives each key to one group: the limits of enforced Budgets come first, then all others, and a real limit
 // before the four daily patterns read only for display; among the limits that can write the key the group with the longest
 // name takes it. A group name can run into another group's name, user key and person (for example a group
 // "eng_spend_week_user_ops" next to "eng"); the longer group name gets the key, so a person never appears on another group's
-// card. When two enforced real limits can write the same key string their use is unknown on both cards, not 0: two limits
-// that write the same key string share one counter in the store (so the gateway enforces exactly that count) and only an
-// admin can make such a group name.
+// card. When two enforced real limits write the same key that is in the store, its use is unknown on both cards, not 0:
+// two limits that write the same key string share one counter in the store (so the gateway enforces exactly that count)
+// and only an admin can make such a group name.
 func assignCounters(raw counters, effective []v1.Budget, now time.Time) assignedCounters {
 	patterns := patternsOf(effective, now)
 	out := assignedCounters{byGroup: map[string]counters{}, unknown: map[limitID]bool{}}
-	var enforcedReal []keyPattern
-	for _, p := range patterns {
-		if !p.display && p.enforced {
-			enforcedReal = append(enforcedReal, p)
-		}
-	}
-	for i := range enforcedReal {
-		for j := i + 1; j < len(enforcedReal); j++ {
-			a, b := enforcedReal[i], enforcedReal[j]
-			if a.group == b.group || !patternsCollide(a, b) {
-				continue
-			}
-			out.unknown[limitIDOf(a.group, a.limit)] = true
-			out.unknown[limitIDOf(b.group, b.limit)] = true
-		}
-	}
 	tiers := []struct{ display, enforced bool }{{false, true}, {false, false}, {true, true}, {true, false}}
 	for key, value := range raw {
 		owner := ""

@@ -286,7 +286,7 @@ func limitsOf(s v1.BudgetSpec, c counters, since, now time.Time, unknown map[lim
 			bl.CountedSince = &since
 		}
 		out = append(out, bl)
-		if c == nil || bl.Unknown {
+		if c == nil || (bl.Unknown && l.Scope == "group") {
 			continue
 		}
 		total, users, read := c.of(l, s.Group, now)

@@ -530,16 +530,25 @@ func (c *Catalog) personBudgets(ctx context.Context, email string, h holder, gro
 			users := l.Users
 			l.Users = nil
 			own := l.Per == "person"
-			if l.Unknown || b.CountsMissing || own && h.earlier && !h.since.Before(limitlist.WindowStart(l.Window, now)) {
+			if b.CountsMissing || own && h.earlier && !h.since.Before(limitlist.WindowStart(l.Window, now)) {
 				l.Used, l.Percent = nil, nil
 				continue
 			}
 			if own {
+				j := slices.IndexFunc(users, func(u LimitUse) bool { return u.Email == email })
+				if j < 0 && l.Unknown { // the limit was marked because two limits can write a key, and this person is not in the list
+					l.Used, l.Percent = nil, nil
+					continue
+				}
 				use := LimitUse{}
-				if j := slices.IndexFunc(users, func(u LimitUse) bool { return u.Email == email }); j >= 0 {
+				if j >= 0 {
 					use, counted = users[j], true
 				}
 				l.Used, l.Percent = &use.Used, &use.Percent
+				continue
+			}
+			if l.Unknown {
+				l.Used, l.Percent = nil, nil
 			}
 		}
 		if !counted && !slices.Contains(groups, b.Group) {

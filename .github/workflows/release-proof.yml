@@ -575,7 +575,8 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions: { contents: read }
+    # actions: read: the jobs of this run, to tell a lost macOS runner from a failed attack test (proof-attack-result.sh)
+    permissions: { contents: read, actions: read }
     env:
       SHA: ${{ needs.plan.outputs.sha }}
       PREVIOUS_TAG: ${{ needs.plan.outputs.previous }}
@@ -609,11 +610,18 @@ jobs:
           M_BENCH_CANDIDATE: ${{ needs.measure.outputs.bench-candidate }}
           ATTACK_PLAN: ${{ needs.plan.outputs.attack }}
           ATTACK_CALL: ${{ needs.attack-tests.result }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # The report is the attack gate: proof-summary reads attack-results.json and fails on any failed case or item,
           # or on not_run cases/items without an owner-approved not_run reason. A missing report fails the same way.
           # The job result of the call of ci.yml also counts: summary.json cannot say attack passed when attack-tests
           # failed (for example a step after the last recorded case), so its real result is passed, not success.
+          # A lost macOS runner makes the call "abandoned" although the second try passed: the jobs of the run say which it was.
+          if [ "$ATTACK_PLAN" = true ] && [ "$ATTACK_CALL" != success ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate \
+              --jq '.jobs[] | [.name, .conclusion, (.steps | length)] | @tsv' > "$RUNNER_TEMP/jobs.tsv" &&
+              ATTACK_CALL=$(.github/scripts/proof-attack-result.sh "$ATTACK_CALL" "$RUNNER_TEMP/jobs.tsv")
+          fi
           attack=(--skipped "attack=packages AP6 and AP7 are not in this commit")
           if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi
           # last: an older candidate's plan script does not know measure_only and may say attack=true, but the attack jobs did not run

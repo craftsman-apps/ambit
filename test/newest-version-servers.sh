@@ -107,7 +107,8 @@ end_container() { # only the container of the server ends; the kubelet starts it
 }
 mcp_open "$(token user09)"
 repaired nv-time "a deleted pod" kubectl -n "$NS" delete pod nv-time-0
-echo "3 the session that was open before: $(mcp_send '{"jsonrpc":"2.0","id":5,"method":"tools/list"}' | head -c 600)"
+before=$(mcp_send '{"jsonrpc":"2.0","id":5,"method":"tools/list"}')
+echo "3 the session that was open before: ${before:0:600}"
 repaired nv-clock "an ended container" end_container nv-clock
 wait_for 180 listed || fail "3 the tools are not listed in a new session: $TOOLS"
 pass "3 a replaced server pod and an ended server container: a new session calls the server with no manual command"

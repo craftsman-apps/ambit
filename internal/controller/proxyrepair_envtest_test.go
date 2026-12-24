@@ -35,7 +35,8 @@ type repairWorld struct {
 	now    time.Time
 	fail   error
 	reads  int
-	pods   int // makes pod and container names unique
+	pods   int    // makes pod and container names unique
+	during func() // runs once inside the next tool read
 }
 
 func newRepairWorld(t *testing.T, spec v1.ServerSpec) *repairWorld {
@@ -55,6 +56,13 @@ func (w *repairWorld) controller() *Reconciler {
 	return &Reconciler{Client: envClient, Live: envClient, Namespace: w.ns, Route: RouteRef{Name: "ambit-llm"}, Events: w.events,
 		Now: func() time.Time { w.mu.Lock(); defer w.mu.Unlock(); return w.now },
 		ListTools: func(context.Context, v1.Server) ([]v1.Tool, error) {
+			w.mu.Lock()
+			during := w.during
+			w.during = nil
+			w.mu.Unlock()
+			if during != nil {
+				during()
+			}
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.reads++
@@ -359,7 +367,7 @@ func TestProxyRepairWaitsTenMinutesBetweenRestarts(t *testing.T) {
 	if v := w.restartedAt(); v != first {
 		t.Fatalf("a second restart before ten minutes: %q", v)
 	}
-	w.later(r, 2*time.Minute)
+	w.later(r, 2*time.Minute+time.Second)
 	if v := w.restartedAt(); v == first {
 		t.Fatal("no restart after ten minutes")
 	}
@@ -375,7 +383,7 @@ func TestProxyRepairStopsAfterThreeRestarts(t *testing.T) {
 	for range 2 { // the server ends again and again
 		w.replaceProxy()
 		w.pass(r)
-		w.later(r, repairCooldown)
+		w.later(r, repairCooldown+time.Second)
 		w.fault(r)
 		seen[w.restartedAt()] = true
 	}
@@ -396,9 +404,9 @@ func TestProxyRepairStopsAfterThreeRestarts(t *testing.T) {
 	if !w.took("ProxyRestartsStopped") {
 		t.Fatal("no event at the limit")
 	}
-	w.later(r, repairCooldown)
+	w.later(r, repairCooldown+time.Second)
 	w.fault(r)
-	w.later(r, repairCooldown)
+	w.later(r, repairCooldown+time.Second)
 	if v := w.restartedAt(); v != third {
 		t.Fatalf("a fourth restart: %q", v)
 	}
@@ -411,7 +419,7 @@ func TestProxyRepairStopsAfterThreeRestarts(t *testing.T) {
 	w.healed()
 	w.later(r, toolsRetry)
 	w.ready(metav1.ConditionTrue, "Running")
-	w.later(r, repairCooldown)
+	w.later(r, repairCooldown+time.Second)
 	w.fault(r)
 	if v := w.restartedAt(); v == third {
 		t.Fatal("no restart after a good read cleared the count")
@@ -440,7 +448,7 @@ func TestProxyRepairSurvivesAControllerRestart(t *testing.T) {
 	w.replaceProxy()
 	r = w.controller()
 	w.pass(r)
-	w.later(r, repairCooldown)
+	w.later(r, repairCooldown+time.Second)
 	w.fault(r)
 	if v := w.restartedAt(); v == first {
 		t.Fatal("the new proxy was not taken over after a controller restart")
@@ -529,6 +537,128 @@ func TestProxyRepairDoesNotRestart(t *testing.T) {
 				t.Fatalf("restarted %q", v)
 			}
 		})
+	}
+}
+
+// The pass reads the MCPServer before it applies it, and a tool read takes up to 15 s: what changed in between is
+// looked at again before the restart.
+func TestProxyRepairLooksAgainBeforeTheRestart(t *testing.T) {
+	update := func(w *repairWorld, change func(*v1.Server)) {
+		s := w.server()
+		change(s)
+		if err := envClient.Update(w.t.Context(), s); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	for name, change := range map[string]struct {
+		before, during func(*repairWorld)
+	}{
+		"a Server change applied by this pass": {before: func(w *repairWorld) {
+			update(w, func(s *v1.Server) { s.Spec.Env = []v1.ServerEnv{{Name: "MODE", Value: "x"}} })
+		}},
+		"a proxy replaced during the read":     {during: func(w *repairWorld) { w.replaceProxy() }},
+		"a server scaled to 0 during the read": {during: func(w *repairWorld) { w.delete("time-0") }},
+		"a Server deleted during the read": {during: func(w *repairWorld) {
+			update(w, func(s *v1.Server) { s.Finalizers = []string{"example.com/hold"} })
+			if err := envClient.Delete(w.t.Context(), w.server()); err != nil {
+				w.t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newRepairWorld(t, stdioSpec())
+			r := w.controller()
+			w.start(r)
+			w.replaceServer()
+			w.stale()
+			w.pass(r)
+			if change.before != nil {
+				change.before(w)
+			}
+			if change.during != nil {
+				w.during = func() { change.during(w) }
+			}
+			reads := w.readCount()
+			w.now = w.now.Add(repairRetry)
+			_, _ = r.Reconcile(t.Context(), reconcile.Request{}) // the status of a Server that changed under the pass is not saved
+			if w.readCount() == reads {
+				t.Fatal("no second read")
+			}
+			if v := w.restartedAt(); v != "" {
+				t.Fatalf("restarted %q", v)
+			}
+		})
+	}
+}
+
+// The new proxy can get its initialize from a client, and the server can be replaced again, before Ambit sees either.
+func TestProxyRepairAfterASecondReplacementBeforeTheNewProxyWasRead(t *testing.T) {
+	w := newRepairWorld(t, stdioSpec())
+	r := w.controller()
+	w.start(r)
+	w.fault(r)
+	first := w.restartedAt()
+	w.replaceProxy()
+	w.replaceServer()
+	w.pass(r)
+	w.later(r, repairRetry)
+	w.later(r, repairCooldown+time.Second)
+	w.later(r, repairRetry)
+	if v := w.restartedAt(); v == first {
+		t.Fatal("the second replacement was never repaired")
+	}
+}
+
+// ToolHive ignores a restart time that is not after the last one it processed (another clock, a restart by hand).
+func TestProxyRepairRestartTimeIsNewerThanTheLastProcessed(t *testing.T) {
+	w := newRepairWorld(t, stdioSpec())
+	r := w.controller()
+	w.start(r)
+	u := w.mcpServer()
+	last := w.now.Add(time.Hour).UTC()
+	a := u.GetAnnotations()
+	if a == nil {
+		a = map[string]string{}
+	}
+	a["mcpserver.toolhive.stacklok.dev/last-processed-restart"] = last.Format(time.RFC3339)
+	u.SetAnnotations(a)
+	if err := envClient.Update(t.Context(), u, client.FieldOwner("toolhive-operator")); err != nil {
+		t.Fatal(err)
+	}
+	w.fault(r)
+	got, err := time.Parse(time.RFC3339, w.restartedAt())
+	if err != nil || !got.After(last) {
+		t.Fatalf("restarted %q, last processed %s", w.restartedAt(), last.Format(time.RFC3339))
+	}
+	// The ten minutes count from the controller's clock, not from that value.
+	first := w.restartedAt()
+	w.replaceProxy()
+	w.healed()
+	w.pass(r)
+	w.later(r, repairCooldown+time.Second)
+	w.fault(r)
+	if w.restartedAt() == first {
+		t.Fatal("no restart after ten minutes")
+	}
+}
+
+// The stored time has whole seconds: ten minutes are never cut short by the fraction.
+func TestProxyRepairCooldownIsNotCutShort(t *testing.T) {
+	w := newRepairWorld(t, stdioSpec())
+	r := w.controller()
+	w.start(r)
+	w.now = w.now.Add(950 * time.Millisecond)
+	w.fault(r)
+	first, at := w.restartedAt(), w.now
+	w.replaceProxy()
+	w.healed()
+	w.pass(r)
+	w.replaceServer()
+	w.stale()
+	w.pass(r)
+	w.later(r, at.Add(repairCooldown-500*time.Millisecond).Sub(w.now))
+	if v := w.restartedAt(); v != first {
+		t.Fatalf("a second restart after %v", w.now.Sub(at))
 	}
 }
 

@@ -31,6 +31,8 @@ const (
 	repairAnnotation = "ambitproject.dev/proxy-repair"
 	// toolhiveRestartedAt asks ToolHive's operator for a rolling restart of the MCPServer's proxy.
 	toolhiveRestartedAt = "mcpserver.toolhive.stacklok.dev/restarted-at"
+	// toolhiveLastRestart is the last restart ToolHive's operator made; it ignores a time that is not after it.
+	toolhiveLastRestart = "mcpserver.toolhive.stacklok.dev/last-processed-restart"
 
 	repairRetry    = 10 * time.Second // between the two reads that must fail
 	repairCooldown = 10 * time.Minute // between two restarts
@@ -58,6 +60,9 @@ func (p proxyRepair) restartTime() time.Time {
 	t, _ := time.Parse(time.RFC3339, p.RestartedAt)
 	return t
 }
+
+// cooledAt is when the next restart may be made. The stored time has whole seconds: one is added for the fraction.
+func (p proxyRepair) cooledAt() time.Time { return p.restartTime().Add(repairCooldown + time.Second) }
 
 // repairFailures counts the failed reads of one pair of pods. In memory: after a restart of the controller the two
 // failed reads are made again.
@@ -100,7 +105,7 @@ func (r *Reconciler) repairBefore(ctx context.Context, s v1.Server) repairStep {
 	case f.n == 1:
 		force = !now.Before(f.at.Add(repairRetry))
 	default: // waiting out the time between two restarts
-		force = st.state.Restarts < repairLimit && !now.Before(st.state.restartTime().Add(repairCooldown))
+		force = st.state.Restarts < repairLimit && !now.Before(st.state.cooledAt())
 	}
 	if force {
 		delete(r.toolsRead, s.UID)
@@ -155,44 +160,78 @@ func (r *Reconciler) repairAfter(ctx context.Context, s v1.Server, st repairStep
 		}
 		r.repairFails[s.UID] = f
 		switch {
-		case st.state.Awaiting && st.proxy != st.state.Proxy: // the restarted proxy
-			next.Server, next.Proxy, next.Awaiting = st.server, st.proxy, false
+		case st.state.Awaiting && st.proxy != st.state.Proxy:
+			// The restarted proxy. The server stays the one restarted for: if it was replaced again meanwhile, the
+			// new proxy can already hold the old process's answer, and that is the fault again.
+			next.Proxy, next.Awaiting = st.proxy, false
+			if st.server != next.Server {
+				due(f.at.Add(repairRetry))
+			}
 		case !st.fault() || next.Restarts >= repairLimit:
 		case f.n == 1:
 			due(f.at.Add(repairRetry))
-		case r.now().Before(st.state.restartTime().Add(repairCooldown)):
-			due(st.state.restartTime().Add(repairCooldown))
+		case r.now().Before(st.state.cooledAt()):
+			due(st.state.cooledAt())
 		default:
-			at := r.now().UTC().Format(time.RFC3339)
-			next = proxyRepair{Server: st.server, Proxy: st.proxy, Awaiting: true, RestartedAt: at, Restarts: st.state.Restarts + 1}
-			if err := r.writeRepair(ctx, s.Name, st.state, next, at); err != nil {
-				return st.state, err
-			}
-			log.FromContext(ctx).Info("restarting the server's proxy", "server", s.Name, "restarts", next.Restarts)
-			r.event(&s, corev1.EventTypeNormal, "ProxyRestarted", proxyRestartedMessage(at))
-			return next, nil
+			return r.restartProxy(ctx, s, st, due)
 		}
 	}
 	if next == st.state {
 		return next, nil
 	}
-	if err := r.writeRepair(ctx, s.Name, st.state, next, ""); err != nil {
+	o, err := r.liveMCPServer(ctx, s.Name)
+	if err == nil && readRepair(o) == st.state {
+		err = r.patchRepair(ctx, o, next, "")
+	}
+	if err != nil {
 		return st.state, err
 	}
 	return next, nil
 }
 
-// writeRepair stores next on the MCPServer and, with a time, asks ToolHive to restart the proxy. The write is refused
-// when the object changed since it was read here: a stale pass never restarts a second time.
-func (r *Reconciler) writeRepair(ctx context.Context, name string, was, next proxyRepair, restartAt string) error {
+// restartProxy asks ToolHive for a rolling restart of the proxy of s. A pass takes long (the apply, the tool reads), so
+// the pods, the MCPServer and the Server are looked at again first; and the write is refused when the MCPServer changed
+// since that look, so a stale pass never restarts a second time.
+func (r *Reconciler) restartProxy(ctx context.Context, s v1.Server, st repairStep, due func(time.Time)) (proxyRepair, error) {
+	o, err := r.liveMCPServer(ctx, s.Name)
+	if err != nil {
+		return st.state, err
+	}
+	var now v1.Server
+	if err := r.Live.Get(ctx, client.ObjectKeyFromObject(&s), &now); err != nil {
+		return st.state, client.IgnoreNotFound(err)
+	}
+	server, proxy := r.serverPods(ctx, s.Name)
+	if server != st.server || proxy != st.proxy || readRepair(o) != st.state || o.GetGeneration() != st.object.GetGeneration() ||
+		now.Generation != s.Generation || !r.repairs(now, o) {
+		due(r.now().Add(repairRetry))
+		return st.state, nil
+	}
+	at := r.now().UTC()
+	value := at
+	for _, k := range []string{toolhiveRestartedAt, toolhiveLastRestart} {
+		if t, err := time.Parse(time.RFC3339, o.GetAnnotations()[k]); err == nil && !value.Truncate(time.Second).After(t) {
+			value = t.Add(time.Second)
+		}
+	}
+	next := proxyRepair{Server: st.server, Proxy: st.proxy, Awaiting: true, RestartedAt: at.Format(time.RFC3339), Restarts: st.state.Restarts + 1}
+	if err := r.patchRepair(ctx, o, next, value.Format(time.RFC3339)); err != nil {
+		return st.state, err
+	}
+	log.FromContext(ctx).Info("restarting the server's proxy", "server", s.Name, "restarts", next.Restarts)
+	r.event(&s, corev1.EventTypeNormal, "ProxyRestarted", proxyRestartedMessage(next.RestartedAt))
+	return next, nil
+}
+
+func (r *Reconciler) liveMCPServer(ctx context.Context, name string) (*unstructured.Unstructured, error) {
 	o := &unstructured.Unstructured{}
 	o.SetGroupVersionKind(MCPServerGVK)
-	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, o); err != nil {
-		return err
-	}
-	if o.GetDeletionTimestamp() != nil || readRepair(o) != was {
-		return fmt.Errorf("MCPServer %s changed while its proxy was looked at", name)
-	}
+	return o, r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, o)
+}
+
+// patchRepair stores next on o and, with a time, asks ToolHive to restart the proxy. The write is refused when the
+// object changed since o was read.
+func (r *Reconciler) patchRepair(ctx context.Context, o *unstructured.Unstructured, next proxyRepair, restartAt string) error {
 	patch := client.MergeFromWithOptions(o.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	b, err := json.Marshal(next)
 	if err != nil {
@@ -217,7 +256,7 @@ func (r *Reconciler) event(s *v1.Server, kind, reason, msg string) {
 }
 
 func proxyRestartedMessage(at string) string {
-	return "Ambit restarted this server's proxy at " + at + ", because the server's process was replaced and did not answer through the old proxy"
+	return "Ambit asked ToolHive to restart this server's proxy at " + at + ", because the server's process was replaced and did not answer through the old proxy"
 }
 
 // repairCondition is what Ready says instead of c about a server whose proxy Ambit no longer restarts.

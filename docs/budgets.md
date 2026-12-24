@@ -119,10 +119,15 @@ the provider sends none. It is then charged an estimate:
   request without a `Content-Length`, or with a compressed body, gets a fixed, high number, so a proxy that sends
   requests on in chunks leads to higher estimates. A request that refers to input that is not in its body (an earlier
   response, a conversation, a stored prompt, or a file, image, video or audio by ID or address) gets at least that high number.
+  That number is 131,072 tokens, and the estimate of the input is at most 1,048,576 tokens. The estimate can be too low: a text with
+  more than one token for 4 bytes, or input outside the body that is larger than that number, is charged too little.
 - **Output:** an estimate from the longest answer the request allows (`max_tokens`, `max_completion_tokens` or
   `max_output_tokens`), a fixed number when the request names none, and never less than a count the provider sent.
   An estimate counts at most 8,192 output tokens, unless the provider already sent a higher count or the answer reached
   the request's maximum (then at most 131,072). Several answers in one request (`n`) are counted together.
+
+A client that closes the connection before the answer starts is not charged, and the call does not count against a daily request
+limit. Only a per-minute request limit counts it.
 
 The estimate can be far from what the provider charges. For example, a stopped request with images can be charged much
 more, because an image has many bytes and fewer tokens. Set `userDollarsPerDay` next to `groupDollarsPerDay`, so that

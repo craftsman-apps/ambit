@@ -979,6 +979,29 @@ def can(g,res,verbs): return any(g in x["apiGroups"] and res in x["resources"] a
 assert can("","events",["get","list","watch"]), r
 assert can("agentgateway.dev","agentgatewaypolicies/status",["get","list","watch"]) and can("agentgateway.dev","agentgatewaymodels/status",["get","list","watch"]), r
 assert not [x for x in r if {"pods/exec","pods/portforward"} & set(x["resources"])], r' "controller reads Events and agentgateway status, no pod exec or port-forward"
+# Every right of the controller is pinned, so that a change to them is read by a person. Pods: read only, for the proxy
+# repair (issue 1265); no logs, exec, attach or delete.
+out=$(helm template ambit charts/ambit -n ambit-system) check 'G=["get","list","watch"]; W=G+["create","update","patch","delete"]
+A="ambitproject.dev"; AG="agentgateway.dev"
+got=[(x["apiGroups"],x["resources"],x["verbs"],x.get("resourceNames")) for x in one("Role","ambit-controller")["rules"]]
+want=[([A],["models","servers","accessrules","budgets","modelrouters","connections"],G,None),
+ ([A],["models/status","servers/status","accessrules/status","budgets/status","modelrouters/status"],["get","update","patch"],None),
+ ([AG],["agentgatewaymodels","agentgatewaybackends","agentgatewaypolicies"],W,None),
+ ([AG],["agentgatewaymodels/status","agentgatewaypolicies/status"],G,None),
+ ([""],["events"],G,None),
+ ([""],["pods"],G,None),
+ ([""],["configmaps"],G,None),
+ ([""],["configmaps"],["create"],None),
+ ([""],["configmaps"],["update","patch"],["ambit-ratelimit-config","ambit-router-config","ambit-access-mode","ambit-agent-stops-ack","ambit-capture-state"]),
+ (["gateway.networking.k8s.io"],["httproutes"],G,None),
+ ([""],["secrets"],["patch"],["kgateway-xds-cert"]),
+ (["coordination.k8s.io"],["leases"],W,None),
+ ([""],["events"],["create","patch"],None),
+ (["toolhive.stacklok.dev"],["mcpservers"],W,None),
+ (["networking.k8s.io"],["networkpolicies"],W,None)]
+assert got==want, got
+assert not [d for d in docs if d["kind"]=="ClusterRoleBinding" and any(s["name"]=="ambit-controller" for s in d.get("subjects",[]))]
+assert [d["roleRef"]["name"] for d in docs if d["kind"]=="RoleBinding" and any(s["name"]=="ambit-controller" for s in d.get("subjects",[]))]==["ambit-controller"]' "the controller's rights: pods read only, and nothing else changed"
 audit_warn='access.mode is audit: every signed-in request to a model or MCP tool is allowed'
 ! grep -qF "$audit_warn" <<<"$(notes)" || { echo "FAIL chart: no audit warning in enforce mode"; exit 1; }
 grep -qF "$audit_warn" <<<"$(notes --set access.mode=audit)" || { echo "FAIL chart: NOTES must warn in audit mode"; exit 1; }

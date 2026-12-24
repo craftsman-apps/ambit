@@ -33,6 +33,11 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [get, list, watch]
+  # Proxy repair: a replaced pod or container of a stdio MCP server is noticed by its UID and container ID. Only these
+  # verbs: no logs, exec, attach or delete. The controller keeps no pod spec.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
   # The console's list of offboarded users (ambit-offboarded), turned into a gateway Deny rule.
   - apiGroups: [""]
     resources: [configmaps]

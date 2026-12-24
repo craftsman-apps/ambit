@@ -112,8 +112,9 @@ pass "3 user10's change opened $PR; cluster unchanged until merge; after merge u
 sign_in keycloak user01 user01-test-pass
 [[ $(api POST /api/server-requests "{\"serverName\":\"time-b\",\"image\":\"$IMAGE\",\"reason\":\"step 4c\"}") == 201 ]] || fail "4 request: $(cat "$W/api")"
 REQ=$(field "$W/api" 'd["name"]')
+REQ_UID=$(field "$W/api" 'd["uid"]')
 sign_in keycloak user11 user11-test-pass
-[[ $(api POST "/api/server-requests/$REQ/approve" '{"comment":"digest checked"}') == 202 ]] || fail "4 approve: $(cat "$W/api")"
+[[ $(api POST "/api/server-requests/$REQ/approve" "{\"comment\":\"digest checked\",\"uid\":\"$REQ_UID\"}") == 202 ]] || fail "4 approve: $(cat "$W/api")"
 SPR=$(field "$W/api" 'd["pullRequest"]["url"]')
 kubectl -n "$NS" get "servers.$G" time-b >/dev/null 2>&1 && fail "4 server exists before merge"
 [[ $(kubectl -n "$NS" get "serverrequests.$G" "$REQ" -o jsonpath='{.status.decision} {.status.pullRequest}') == "Approved $SPR" ]] || fail "4 request status"

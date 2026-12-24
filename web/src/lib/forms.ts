@@ -84,6 +84,7 @@ export function sentence(msg: string): string {
 }
 
 const baseURLRE = /^https?:\/\/[^/?#\s]+(\/[^?#\s]*)?$/;
+const userInfoRE = /^https?:\/\/[^/?#\s]*@/;
 const awsAccessKeyRE = /^[A-Z0-9]{16,128}$/;
 const azureResourceNameRE = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])$/; // the CRD's rule for an Azure resource name
 const noSpaceRE = /^\S+$/;
@@ -102,6 +103,7 @@ export function modelProblems(v: ModelForm): Problem[] {
   if (v.modelID.trim() === "") ps.push(required("model", "Model ID", "Give the model ID: the name the provider uses for the model, for example gpt-5.2."));
   const url = v.baseURL.trim();
   if (v.provider === "OpenAI" && url !== "" && !baseURLRE.test(url)) ps.push(invalid("baseURL", "Base URL", "The base URL must look like http://vllm.models.svc:8000/v1: http or https, a host, and the API path."));
+  else if (v.provider === "OpenAI" && url !== "" && userInfoRE.test(url)) ps.push(invalid("baseURL", "Base URL", "The base URL must not contain a user name or password (the part before @): an address is not a safe place for a secret."));
   if (v.provider === "Azure") {
     const resource = v.azure.resourceName.trim();
     if (resource === "") ps.push(required("azureResourceName", "Azure resource name", "Give the name of the Azure resource."));

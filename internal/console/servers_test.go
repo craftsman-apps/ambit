@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const (
@@ -41,7 +42,8 @@ func serversFixtureOwn(t *testing.T, ownSecrets []string) (http.Handler, client.
 	engTime := &v1.AccessRule{ObjectMeta: metav1.ObjectMeta{Name: "eng-time", Namespace: testNS},
 		Spec: v1.AccessRuleSpec{Groups: []string{"eng"}, Servers: []v1.ServerAccess{{Name: "time", Tools: []string{"get_current_time"}}}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(timeSrv, engTime).
-		WithStatusSubresource(&v1.Model{}, &v1.AccessRule{}, &v1.Server{}, &v1.ServerRequest{}).Build()
+		WithStatusSubresource(&v1.Model{}, &v1.AccessRule{}, &v1.Server{}, &v1.ServerRequest{}).
+		WithInterceptorFuncs(withRequestUIDs(interceptor.Funcs{})).Build()
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
 	return NewServer(auth, testSPA, LoginOptions{}, &Catalog{Client: c, Namespace: testNS, OwnSecrets: ownSecrets}), c, auth
 }
@@ -79,16 +81,17 @@ func TestRequestApproveCreatesServer(t *testing.T) {
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "everything"}, &srv); err == nil {
 		t.Fatal("server exists before approval")
 	}
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user01, DecisionInput{}); r.Code != http.StatusForbidden {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user01, DecisionInput{UID: req.UID}); r.Code != http.StatusForbidden {
 		t.Fatalf("viewer approved: %d", r.Code)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user11, DecisionInput{Comment: "digest checked"}); r.Code != 200 {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user11, DecisionInput{UID: req.UID, Comment: "digest checked"}); r.Code != 200 {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "everything"}, &srv); err != nil {
 		t.Fatal(err)
 	}
-	if srv.Spec.Image != echoDigest || srv.Annotations[approvedByKey] != "user11@example.com" || srv.Annotations[requestedByKey] != "user01@example.com" || srv.Annotations[requestKey] != req.Name {
+	if srv.Spec.Image != echoDigest || srv.Annotations[approvedByKey] != "user11@example.com" || srv.Annotations[requestedByKey] != "user01@example.com" ||
+		srv.Annotations[requestKey] != req.Name || srv.Annotations[requestUIDKey] != req.UID {
 		t.Fatalf("server %+v %v", srv.Spec, srv.Annotations)
 	}
 	var q v1.ServerRequest
@@ -98,7 +101,7 @@ func TestRequestApproveCreatesServer(t *testing.T) {
 	if q.Status.Decision != "Approved" || q.Status.DecidedBy != "user11@example.com" || q.Status.Comment != "digest checked" || q.Status.DecidedAt == nil {
 		t.Fatalf("status %+v", q.Status)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", user11, DecisionInput{}); r.Code != http.StatusConflict {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", user11, DecisionInput{UID: req.UID}); r.Code != http.StatusConflict {
 		t.Fatalf("second decision: %d", r.Code)
 	}
 }
@@ -114,7 +117,7 @@ func TestApprovalNeverCarriesTheFrontDoorSetting(t *testing.T) {
 	if err := c.Create(t.Context(), q); err != nil {
 		t.Fatal(err)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/crm-abc/approve", user11, DecisionInput{}); r.Code != 200 {
+	if r := do(t, h, "POST", "/api/server-requests/crm-abc/approve", user11, DecisionInput{UID: string(q.UID)}); r.Code != 200 {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	var srv v1.Server
@@ -148,7 +151,7 @@ func TestApprovalChecksTheServerNameRuleAgain(t *testing.T) {
 		if err := c.Create(t.Context(), q); err != nil {
 			t.Fatal(err)
 		}
-		r := do(t, h, "POST", "/api/server-requests/"+q.Name+"/approve", user11, DecisionInput{})
+		r := do(t, h, "POST", "/api/server-requests/"+q.Name+"/approve", user11, DecisionInput{UID: string(q.UID)})
 		var srv v1.Server
 		exists := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: tc.name}, &srv) == nil
 		if !tc.refused {
@@ -175,7 +178,7 @@ func TestNobodyApprovesTheirOwnRequest(t *testing.T) {
 	user10 := user(a, "user10@example.com", RoleAdmin, "ambit-admins")
 	r := do(t, h, "POST", "/api/server-requests", user10, RequestInput{ServerName: "everything", Image: echoDigest})
 	req := decodeAs[RequestView](t, r.Body.String())
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user10, DecisionInput{}); r.Code != http.StatusForbidden {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user10, DecisionInput{UID: req.UID}); r.Code != http.StatusForbidden {
 		t.Fatalf("admin approved own request: %d %s", r.Code, r.Body)
 	}
 	var srv v1.Server
@@ -188,7 +191,7 @@ func TestDenyLeavesNoServer(t *testing.T) {
 	h, c, a := serversFixture(t)
 	r := do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest})
 	req := decodeAs[RequestView](t, r.Body.String())
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", user(a, "user11@example.com", RoleApprover), DecisionInput{Comment: "use the internal fork"}); r.Code != 200 {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: req.UID, Comment: "use the internal fork"}); r.Code != 200 {
 		t.Fatalf("deny: %d %s", r.Code, r.Body)
 	}
 	var srv v1.Server
@@ -328,7 +331,7 @@ func TestRemoteServerRequest(t *testing.T) {
 	if req.URL != "https://mcp.atlassian.example/v1/mcp" || req.Connection != "jira" || req.Transport != "streamable-http" || req.Image != "" {
 		t.Fatalf("request view %+v", req)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user11, DecisionInput{}); r.Code != 200 {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user11, DecisionInput{UID: req.UID}); r.Code != 200 {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	var srv v1.Server
@@ -663,7 +666,7 @@ func TestApprovalNeverCarriesTheTemporaryFolder(t *testing.T) {
 	if err := c.Create(t.Context(), q); err != nil {
 		t.Fatal(err)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/memory-abc/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != 200 {
+	if r := do(t, h, "POST", "/api/server-requests/memory-abc/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: string(q.UID)}); r.Code != 200 {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	var srv v1.Server

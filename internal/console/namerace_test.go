@@ -373,14 +373,14 @@ func TestApprovalThatLosesTheNameIsNotLinkedToAnotherPullRequest(t *testing.T) {
 	g, f := gitopsRace(repo, interceptor.Funcs{})
 	h, c, a := raceFixture(t, g, f)
 	name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
-	r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{})
+	r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)})
 	if r.Code != http.StatusConflict {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	if q := requestOf(t, c, name); q.Status.PullRequest != "" || q.Status.PullRequestBy != "" || q.Status.DecidedAt != nil {
 		t.Fatalf("the request is linked or still claimed: %+v", q.Status)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/"+name+"/deny", user(a, "user12@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusOK {
+	if r := do(t, h, "POST", "/api/server-requests/"+name+"/deny", user(a, "user12@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)}); r.Code != http.StatusOK {
 		t.Fatalf("deny after the refused approval: %d %s", r.Code, r.Body)
 	}
 }

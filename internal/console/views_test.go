@@ -565,7 +565,7 @@ func TestServerAddressWithUserInfoIsRefused(t *testing.T) {
 			}
 		}
 	}
-	r := do(t, h, "POST", "/api/server-requests/old-abcde/approve", admin, map[string]any{})
+	r := do(t, h, "POST", "/api/server-requests/old-abcde/approve", admin, map[string]any{"uid": string(old.UID)})
 	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "user name or password") || strings.Contains(r.Body.String(), "hunter2") {
 		t.Errorf("approval of an old request: %d %s", r.Code, r.Body)
 	}

@@ -5,8 +5,12 @@ import { ruleWho, shellUrl, sq, type RuleUse } from "./detail.ts"; // relative w
 export const rulesNamingModel = (rules: RuleView[], model: string): RuleUse[] =>
   rules.filter((r) => r.models.includes(model)).map((r) => ({ rule: r.name, what: "this model", who: ruleWho(r) }));
 
-export const modelProblems = (m: { ready: string; message?: string }): string[] =>
-  m.ready === "False" ? [`Degraded: ${m.message || "the model is not ready"}`] : [];
+export const modelProblems = (m: { ready: string; message?: string; baseURL?: string }): string[] => {
+  const out: string[] = [];
+  if (m.ready === "False") out.push(`Degraded: ${m.message || "the model is not ready"}`);
+  if (m.baseURL && /^https?:\/\/[^/?#\s]*@/.test(m.baseURL)) out.push("The base URL contains a user name or password. Change spec.baseURL of this Model to the same address without them, and replace the password at the vendor.");
+  return out;
+};
 
 // The one-line reason the Models list shows under a Degraded status (a pure string, so the table stays short).
 export const degradedReason = (m: { ready: string; message?: string }) => m.ready === "False" ? m.message || "not ready" : "";

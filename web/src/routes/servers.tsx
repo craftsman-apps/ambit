@@ -142,7 +142,7 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
   const app = useConnections().data?.find((c) => c.name === q.connection)?.displayName ?? q.connection;
   const [comment, setComment] = useState("");
   const decide = useMutation({
-    mutationFn: (d: "approve" | "deny") => sendJSON("POST", `/api/server-requests/${encodeURIComponent(q.name)}/${d}`, { comment }),
+    mutationFn: (d: "approve" | "deny") => sendJSON("POST", `/api/server-requests/${encodeURIComponent(q.name)}/${d}`, { comment, uid: q.uid }),
     onSuccess: () => qc.invalidateQueries(),
   });
   const own = q.requestedBy === me;

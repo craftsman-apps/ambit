@@ -1,2 +1,3 @@
 - CLI: `ambit upgrade` warns before the question when `console.image.tag` differs from the new version, and ends with a warning when the Ambit Deployments still run another image. A mirror with the right tag, an image named by digest and a tag followed by a digest give no warning.
 - Console: the person page and the access rules list after a save say that agents can use a server only when their own scope lists it. The person page links to the person's agents.
+- Console: approve and deny send the UID of the server request that was shown and the API requires it, so a decision is refused when the request was replaced. A model base URL with a user name or password is refused when a model is added, and the model page of an existing one says what to change.

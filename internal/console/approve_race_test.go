@@ -26,7 +26,7 @@ func raceFixture(t *testing.T, gitops *GitOps, f interceptor.Funcs) (http.Handle
 	}
 	inner := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1.Server{}, &v1.ServerRequest{}).Build()
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
-	return NewServer(auth, testSPA, LoginOptions{}, &Catalog{Client: interceptor.NewClient(inner, f), Namespace: testNS, GitOps: gitops}), inner, auth
+	return NewServer(auth, testSPA, LoginOptions{}, &Catalog{Client: interceptor.NewClient(inner, withRequestUIDs(f)), Namespace: testNS, GitOps: gitops}), inner, auth
 }
 
 func requestOf(t *testing.T, c client.Client, name string) v1.ServerRequest {
@@ -66,7 +66,7 @@ func TestApprovalLosesToADecisionWrittenAfterItsRead(t *testing.T) {
 			}})
 			req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
 			name = req.Name
-			r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{})
+			r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)})
 			if r.Code != http.StatusConflict {
 				t.Fatalf("approve: %d %s", r.Code, r.Body)
 			}
@@ -94,7 +94,7 @@ func TestDecisionDuringTheCreateIsRefused(t *testing.T) {
 				if step.verb == "withdraw" {
 					role = RoleViewer
 				}
-				r := do(t, h, "POST", "/api/server-requests/"+name+"/"+step.verb, user(a, step.who, role), DecisionInput{})
+				r := do(t, h, "POST", "/api/server-requests/"+name+"/"+step.verb, user(a, step.who, role), DecisionInput{UID: uidOfRequest(t, cl, name)})
 				codes, bodies = append(codes, r.Code), append(bodies, r.Body.String())
 			}
 		}
@@ -102,7 +102,7 @@ func TestDecisionDuringTheCreateIsRefused(t *testing.T) {
 	}})
 	req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
 	name = req.Name
-	if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusOK {
+	if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)}); r.Code != http.StatusOK {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	if len(codes) != 2 {
@@ -132,14 +132,14 @@ func TestFailedCreateReleasesTheClaim(t *testing.T) {
 	}})
 	req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
 	approver := user(a, "user11@example.com", RoleApprover)
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", approver, DecisionInput{}); r.Code < 500 {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", approver, DecisionInput{UID: req.UID}); r.Code < 500 {
 		t.Fatalf("approve with a failing create: %d %s", r.Code, r.Body)
 	}
 	if q := requestOf(t, c, req.Name); q.Status.Decision != "" || q.Status.PullRequestBy != "" || q.Status.DecidedAt != nil {
 		t.Fatalf("claim left behind: %+v", q.Status)
 	}
 	fail = false
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user(a, "user12@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusOK {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user(a, "user12@example.com", RoleApprover), DecisionInput{UID: req.UID}); r.Code != http.StatusOK {
 		t.Fatalf("approve again: %d %s", r.Code, r.Body)
 	}
 }
@@ -158,11 +158,11 @@ func TestOldClaimExpires(t *testing.T) {
 	}
 	deny := user(a, "user12@example.com", RoleApprover)
 	claim(time.Minute)
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", deny, DecisionInput{}); r.Code != http.StatusConflict {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", deny, DecisionInput{UID: req.UID}); r.Code != http.StatusConflict {
 		t.Fatalf("deny of a fresh claim: %d %s", r.Code, r.Body)
 	}
 	claim(claimTTL + time.Minute)
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", deny, DecisionInput{}); r.Code != http.StatusOK {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", deny, DecisionInput{UID: req.UID}); r.Code != http.StatusOK {
 		t.Fatalf("deny of an old claim: %d %s", r.Code, r.Body)
 	}
 }
@@ -186,7 +186,7 @@ func TestGitOpsApprovalLosesToADecisionWrittenAfterItsRead(t *testing.T) {
 	}})
 	h, c, a := raceFixture(t, g, f)
 	name = decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
-	if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusConflict {
+	if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)}); r.Code != http.StatusConflict {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	if len(repo.files) != 0 {
@@ -209,13 +209,13 @@ func TestGitOpsFailedPullRequestReleasesTheClaim(t *testing.T) {
 	g, f := gitopsRace(&refusingRepo{err: errors.New("GitHub returned 502")}, interceptor.Funcs{})
 	h, c, a := raceFixture(t, g, f)
 	name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
-	if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusBadGateway {
+	if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)}); r.Code != http.StatusBadGateway {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	if q := requestOf(t, c, name); q.Status.PullRequestBy != "" || q.Status.DecidedAt != nil || q.Status.PullRequest != "" {
 		t.Fatalf("claim left behind: %+v", q.Status)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/"+name+"/deny", user(a, "user12@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusOK {
+	if r := do(t, h, "POST", "/api/server-requests/"+name+"/deny", user(a, "user12@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)}); r.Code != http.StatusOK {
 		t.Fatalf("deny after the failed approval: %d %s", r.Code, r.Body)
 	}
 }
@@ -225,7 +225,7 @@ func TestGitOpsApprovalEndsItsClaim(t *testing.T) {
 	g, f := gitopsRace(&recordingRepo{}, interceptor.Funcs{})
 	h, c, a := raceFixture(t, g, f)
 	name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
-	if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{Comment: "ok"}); r.Code != http.StatusAccepted {
+	if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name), Comment: "ok"}); r.Code != http.StatusAccepted {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	q := requestOf(t, c, name)
@@ -271,7 +271,7 @@ func TestAddOfAServerAlreadyInGitIsRefused(t *testing.T) {
 		g, f := gitopsRace(gh, interceptor.Funcs{})
 		h, c, a := raceFixture(t, g, f)
 		name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
-		r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{})
+		r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)})
 		if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "servers/everything.yaml") {
 			t.Fatalf("approve: %d %s", r.Code, r.Body)
 		}
@@ -282,7 +282,7 @@ func TestAddOfAServerAlreadyInGitIsRefused(t *testing.T) {
 		if q := requestOf(t, c, name); q.Status.PullRequestBy != "" || q.Status.DecidedAt != nil {
 			t.Fatalf("claim left behind: %+v", q.Status)
 		}
-		if r := do(t, h, "POST", "/api/server-requests/"+name+"/deny", user(a, "user12@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusOK {
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/deny", user(a, "user12@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)}); r.Code != http.StatusOK {
 			t.Fatalf("deny: %d %s", r.Code, r.Body)
 		}
 	})
@@ -292,7 +292,7 @@ func TestAddOfAServerAlreadyInGitIsRefused(t *testing.T) {
 func TestApprovalWithATooLongCommentCreatesNothing(t *testing.T) {
 	h, c, a := raceFixture(t, nil, interceptor.Funcs{})
 	name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
-	r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{Comment: strings.Repeat("a", 2001)})
+	r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name), Comment: strings.Repeat("a", 2001)})
 	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "at most 2000") {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
@@ -318,7 +318,7 @@ func TestLostCreateResponseIsLookedUpBeforeTheClaimIsReleased(t *testing.T) {
 			return cl.Create(ctx, obj, opts...)
 		}})
 		name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
-		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusOK {
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)}); r.Code != http.StatusOK {
 			t.Fatalf("approve: %d %s", r.Code, r.Body)
 		}
 		if _, ok := getServer(t, c, "everything"); !ok {
@@ -345,13 +345,13 @@ func TestLostCreateResponseIsLookedUpBeforeTheClaimIsReleased(t *testing.T) {
 				return cl.Get(ctx, key, obj, opts...)
 			}})
 		name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
-		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code < 500 {
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)}); r.Code < 500 {
 			t.Fatalf("approve: %d %s", r.Code, r.Body)
 		}
 		if q := requestOf(t, c, name); q.Status.PullRequestBy != "user11@example.com" || q.Status.DecidedAt == nil {
 			t.Fatalf("the claim was released although the Server may exist: %+v", q.Status)
 		}
-		if r := do(t, h, "POST", "/api/server-requests/"+name+"/deny", user(a, "user12@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusConflict {
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/deny", user(a, "user12@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)}); r.Code != http.StatusConflict {
 			t.Fatalf("deny while the claim stands: %d %s", r.Code, r.Body)
 		}
 	})
@@ -386,7 +386,7 @@ func TestLostPullRequestResponseIsLookedUpBeforeTheClaimIsReleased(t *testing.T)
 		g, f := gitopsRace(repo, interceptor.Funcs{})
 		h, c, a := raceFixture(t, g, f)
 		name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
-		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusAccepted {
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)}); r.Code != http.StatusAccepted {
 			t.Fatalf("approve: %d %s", r.Code, r.Body)
 		}
 		q := requestOf(t, c, name)
@@ -400,7 +400,7 @@ func TestLostPullRequestResponseIsLookedUpBeforeTheClaimIsReleased(t *testing.T)
 		h, c, a := raceFixture(t, g, f)
 		name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
 		// the lost answer of user11's approval: his own pull request is in the list as well, so it is found, and the other one is not
-		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusAccepted {
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)}); r.Code != http.StatusAccepted {
 			t.Fatalf("approve: %d %s", r.Code, r.Body)
 		}
 		if q := requestOf(t, c, name); q.Status.PullRequestBranch != repo.opened[1].Branch {
@@ -412,7 +412,7 @@ func TestLostPullRequestResponseIsLookedUpBeforeTheClaimIsReleased(t *testing.T)
 		g, f := gitopsRace(repo, interceptor.Funcs{})
 		h, c, a := raceFixture(t, g, f)
 		name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
-		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusBadGateway {
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, name)}); r.Code != http.StatusBadGateway {
 			t.Fatalf("approve: %d %s", r.Code, r.Body)
 		}
 		if q := requestOf(t, c, name); q.Status.PullRequestBy != "user11@example.com" || q.Status.DecidedAt == nil {

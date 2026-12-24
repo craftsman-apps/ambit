@@ -192,6 +192,24 @@ test.describe("Withdraw and the queue", () => {
     await expect(page.getByTestId("request-wiki").getByRole("alert")).toContainText("this request was already decided");
   });
 
+  test("Approve and Deny send the UID of the request that was shown; a refusal says the request was replaced", async ({ page }) => {
+    const seen: NonNullable<Setup["seen"]> = [];
+    await setup(page, { requests: [requests[1]], seen });
+    let approvedBody: unknown;
+    await page.route("**/api/server-requests/req-jira/approve", async (route) => {
+      approvedBody = route.request().postDataJSON();
+      await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "This request was replaced after you opened the page. Reload the page, read the new request and decide again." }) });
+    });
+    await page.goto("/servers");
+    const card = page.getByTestId("request-jira");
+    await card.getByRole("button", { name: "Approve jira" }).click();
+    await expect(card.getByText("This request was replaced after you opened the page")).toBeVisible();
+    expect(approvedBody).toEqual({ comment: "", uid: "uid-req-jira" });
+    await card.getByRole("button", { name: "Deny" }).click();
+    await expect.poll(() => seen.filter((s) => s.method === "POST" && s.path === "/api/server-requests/req-jira/deny").map((s) => s.body))
+      .toEqual([{ comment: "", uid: "uid-req-jira" }]);
+  });
+
   test("a withdrawn request is in Decisions, and a name that is a server links to its History", async ({ page }) => {
     const withdrawn = { ...own, decision: "Withdrawn", decidedBy: "user01@example.com", decidedAt: "2026-12-03T10:00:00Z" };
     await setup(page, { requests: [requests[0], withdrawn] });

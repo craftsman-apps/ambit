@@ -84,6 +84,7 @@ type ServerView struct {
 }
 
 type RequestView struct {
+	UID         string     `json:"uid"`
 	Name        string     `json:"name"`
 	ServerName  string     `json:"serverName"`
 	DisplayName string     `json:"displayName"`
@@ -175,6 +176,9 @@ func plainHTTPOK(rawURL string) bool {
 
 type DecisionInput struct {
 	Comment string `json:"comment"`
+	// UID is the UID of the request that the page showed (RequestView.UID). Approve and deny require it: a request
+	// replaced by another object with the same name is refused instead of deciding on the new one (#1247).
+	UID string `json:"uid,omitempty"`
 }
 
 // MyAccess is what the signed-in user may use, so a denied user can see why (journey U3).
@@ -550,7 +554,7 @@ func inRepoAddMessage(repository, name, orElse string) string {
 }
 
 func requestView(q v1.ServerRequest) RequestView {
-	v := RequestView{Name: q.Name, ServerName: q.Spec.ServerName, DisplayName: q.Spec.Server.DisplayName, Image: q.Spec.Server.Image,
+	v := RequestView{UID: string(q.UID), Name: q.Name, ServerName: q.Spec.ServerName, DisplayName: q.Spec.Server.DisplayName, Image: q.Spec.Server.Image,
 		URL: apprecord.HideUserInfo(q.Spec.Server.URL), Connection: q.Spec.Server.Connection,
 		Transport: q.Spec.Server.Transport, Reason: q.Spec.Reason, RequestedBy: q.Spec.RequestedBy, RequestedAt: q.CreationTimestamp.Time,
 		Decision: q.Status.Decision, DecidedBy: q.Status.DecidedBy, Comment: q.Status.Comment, PullRequest: q.Status.PullRequest}
@@ -804,9 +808,9 @@ func (c *Catalog) withdrawLoser(r *http.Request, q *v1.ServerRequest) {
 	}
 }
 
-// pending loads a request that still waits for a decision by someone other than the requester.
-// A refused attempt is recorded as refused (approve-refused or deny-refused).
-func (c *Catalog) pending(w http.ResponseWriter, r *http.Request, s Session, refused string) (*v1.ServerRequest, bool) {
+// pending loads a request that still waits for a decision by someone other than the requester, for the object with
+// the UID that the page showed. A refused attempt is recorded as refused (approve-refused or deny-refused).
+func (c *Catalog) pending(w http.ResponseWriter, r *http.Request, s Session, refused, uid string) (*v1.ServerRequest, bool) {
 	q, ok := c.waiting(w, r, s, refused)
 	if !ok {
 		return nil, false
@@ -815,6 +819,16 @@ func (c *Catalog) pending(w http.ResponseWriter, r *http.Request, s Session, ref
 	if strings.EqualFold(q.Spec.RequestedBy, s.Email) {
 		c.recordApp(r.Context(), requestEvent(refused, s, q, "own request"), q)
 		writeErr(w, http.StatusForbidden, "you made this request, so another approver must decide on it")
+		return nil, false
+	}
+	if uid == "" {
+		c.recordApp(r.Context(), requestEvent(refused, s, q, "no uid"), q)
+		writeErr(w, http.StatusBadRequest, "This page is out of date: it did not send the UID of the request. Reload the page, read the request and decide again.")
+		return nil, false
+	}
+	if string(q.UID) != uid {
+		c.recordApp(r.Context(), requestEvent(refused, s, q, "request replaced"), q)
+		writeErr(w, http.StatusConflict, "This request was replaced after you opened the page. Reload the page, read the new request and decide again.")
 		return nil, false
 	}
 	return q, true
@@ -995,7 +1009,7 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("The comment is too long: at most 2000 characters (you typed %d).", n))
 		return
 	}
-	q, ok := c.pending(w, r, s, AppApproveRefused)
+	q, ok := c.pending(w, r, s, AppApproveRefused, in.UID)
 	if !ok {
 		return
 	}
@@ -1268,7 +1282,7 @@ func (c *Catalog) denyRequest(w http.ResponseWriter, r *http.Request, s Session)
 	if !decodeInto(w, r, &in) {
 		return
 	}
-	q, ok := c.pending(w, r, s, AppDenyRefused)
+	q, ok := c.pending(w, r, s, AppDenyRefused, in.UID)
 	if !ok {
 		return
 	}

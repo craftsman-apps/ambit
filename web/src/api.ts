@@ -44,7 +44,7 @@ export type ModelView = {
   price: ModelPrice | null;
   // Admins only. keySecret: the Secret of credentialsRef ("" with the gateway's cloud identity). consoleKey: the console
   // created it for this model, so an admin can change the key.
-  keySecret?: string; consoleKey?: boolean;
+  keySecret?: string; consoleKey?: boolean; baseURL?: string;
 };
 // A model's price and the suggestion from LiteLLM's list (admins only).
 export type PriceInfo = {
@@ -81,6 +81,7 @@ export type ServerView = {
   toolsReadAt?: string; toolsRead?: string; toolsReadReason?: string; gitManaged: boolean; rules: string[]; toolPinningOff: boolean; frontDoor?: boolean;
 };
 export type RequestView = {
+  uid: string;
   name: string; serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string;
   requestedBy: string; requestedAt: string; decision: "" | "Approved" | "Denied" | "Withdrawn"; decidedBy: string; decidedAt: string | null; comment: string;
   pullRequest: string;

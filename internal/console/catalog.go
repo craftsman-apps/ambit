@@ -18,6 +18,7 @@ import (
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/apprecord"
 	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/identity"
 	"github.com/craftsman-apps/ambit/internal/oauth"
@@ -166,6 +167,8 @@ type ModelView struct {
 	// it for this model, so an admin can change the key here (always false for other roles).
 	KeySecret  string `json:"keySecret"`
 	ConsoleKey bool   `json:"consoleKey"`
+	// BaseURL is the model's base address with a user name and password hidden (#1247); admins only.
+	BaseURL string `json:"baseURL,omitempty"`
 }
 
 type RuleView struct {
@@ -594,7 +597,8 @@ func (c *Catalog) listModels(w http.ResponseWriter, r *http.Request, s Session) 
 	for _, m := range ms {
 		cond := meta.FindStatusCondition(m.Status.Conditions, "Ready")
 		v := ModelView{Name: m.Name, DisplayName: m.Spec.DisplayName, Model: m.Spec.Model, Provider: m.Spec.Provider,
-			AllowedGroups: nonNil(m.Status.AllowedGroups), AllowedUsers: nonNil(m.Status.AllowedUsers), AllSignedIn: m.Status.AllowAllSignedIn, Ready: "Unknown", Price: m.Spec.Price}
+			AllowedGroups: nonNil(m.Status.AllowedGroups), AllowedUsers: nonNil(m.Status.AllowedUsers), AllSignedIn: m.Status.AllowAllSignedIn, Ready: "Unknown", Price: m.Spec.Price,
+			BaseURL: apprecord.HideUserInfo(m.Spec.BaseURL)}
 		if ref := m.Spec.CredentialsRef; ref != nil {
 			v.KeySecret = ref.Name
 			v.ConsoleKey = ref.Name == llmSecretPrefix+m.Name && consoleKeys[m.Name]

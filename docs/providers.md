@@ -315,6 +315,10 @@ Use provider `OpenAI` with `baseURL` (include the API path, usually `/v1`). `for
 implements; the gateway converts other request formats to one of them. See the field descriptions with
 `kubectl explain models.spec.formats`.
 
+The base URL must not contain a user name or password (the part before `@`): the console refuses it when a model is
+added, as for server and app addresses. A Model that already has such a `baseURL` keeps working; its page says to change
+`spec.baseURL` to the address without them, and to replace the password at the vendor.
+
 ## Not supported
 
 Azure Entra ID credentials (managed identity, workload identity); AWS assume-role; Bedrock guardrails; Vertex AI

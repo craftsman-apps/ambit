@@ -40,10 +40,11 @@ func TestApprovalRefusesAnAddressThatIsNotValid(t *testing.T) {
 		{"https://g\u043eod.example/mcp", "xn--"},
 	} {
 		name := "old-" + strconv.Itoa(i)
-		if err := c.Create(t.Context(), pendingRequest(name, tc.url)); err != nil {
+		q := pendingRequest(name, tc.url)
+		if err := c.Create(t.Context(), q); err != nil {
 			t.Fatal(err)
 		}
-		r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", admin, map[string]any{})
+		r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", admin, map[string]any{"uid": string(q.UID)})
 		var e struct{ Error, Field string }
 		_ = json.Unmarshal(r.Body.Bytes(), &e)
 		if r.Code != http.StatusBadRequest || e.Field != "url" || !strings.Contains(e.Error, tc.want) {
@@ -251,7 +252,7 @@ CatalogConfig.accessMode CatalogConfig.mode CatalogConfig.modeSince CatalogConfi
 agentView.connectionConsent agentView.created agentView.createdBy agentView.displayName agentView.group agentView.identity agentView.keys agentView.keys.agent agentView.keys.consoleTest agentView.keys.created agentView.keys.expires agentView.keys.exposed agentView.keys.id agentView.keys.issuedBy agentView.keys.lastUsed agentView.keys.name agentView.keys.owner agentView.keys.prefix agentView.keys.scope agentView.keys.sourceRanges agentView.keys.status agentView.keys.stopsBecause agentView.keys.until agentView.manageable agentView.mode agentView.name agentView.orphanedAt agentView.owner agentView.platform agentView.rev agentView.scope agentView.state agentView.stopNotConfirmedAt agentView.stopRequestedAt agentView.stopUnlisted agentView.stoppedAt agentView.version
 KeyView.agent KeyView.consoleTest KeyView.created KeyView.expires KeyView.exposed KeyView.id KeyView.issuedBy KeyView.lastUsed KeyView.name KeyView.owner KeyView.prefix KeyView.scope KeyView.sourceRanges KeyView.status KeyView.stopsBecause KeyView.until
 ConnectionView.checkedAt ConnectionView.connectURL ConnectionView.connectedAt ConnectionView.displayName ConnectionView.error ConnectionView.name ConnectionView.revocable ConnectionView.servers ConnectionView.state
-RequestView.approvingBy RequestView.comment RequestView.connection RequestView.decidedAt RequestView.decidedBy RequestView.decision RequestView.displayName RequestView.image RequestView.name RequestView.note RequestView.pullRequest RequestView.reason RequestView.requestedAt RequestView.requestedBy RequestView.serverName RequestView.settings RequestView.settings.args RequestView.settings.env RequestView.settings.env.name RequestView.settings.env.secretKeyRef RequestView.settings.env.secretKeyRef.key RequestView.settings.env.secretKeyRef.name RequestView.settings.env.value RequestView.settings.mcpPort RequestView.settings.resultCompression RequestView.settings.resultCompression.minBytes RequestView.settings.resultCompression.mode RequestView.state RequestView.transport RequestView.url
+RequestView.approvingBy RequestView.comment RequestView.connection RequestView.decidedAt RequestView.decidedBy RequestView.decision RequestView.displayName RequestView.image RequestView.name RequestView.note RequestView.pullRequest RequestView.reason RequestView.requestedAt RequestView.requestedBy RequestView.serverName RequestView.settings RequestView.settings.args RequestView.settings.env RequestView.settings.env.name RequestView.settings.env.secretKeyRef RequestView.settings.env.secretKeyRef.key RequestView.settings.env.secretKeyRef.name RequestView.settings.env.value RequestView.settings.mcpPort RequestView.settings.resultCompression RequestView.settings.resultCompression.minBytes RequestView.settings.resultCompression.mode RequestView.state RequestView.transport RequestView.uid RequestView.url
 MyAccess.groups MyAccess.models MyAccess.servers MyAccess.servers.allTools MyAccess.servers.rules MyAccess.servers.server MyAccess.servers.tools
 TestResult.keyId TestResult.kind TestResult.ms TestResult.outcome TestResult.text
 agentUse.calls agentUse.lastUsed agentUse.name agentUse.refused agentUse.tools agentUse.tools.calls agentUse.tools.server agentUse.tools.tool agentUse.toolsMore

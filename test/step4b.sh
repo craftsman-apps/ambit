@@ -34,9 +34,10 @@ sign_in keycloak user01 user01-test-pass
 code=$(api POST /api/server-requests "{\"serverName\":\"time-b\",\"displayName\":\"Time, second copy\",\"image\":\"$IMAGE\",\"reason\":\"step 4b test\"}")
 [[ "$code" == 201 ]] || fail "2 request: $code $(cat "$W/api")"
 REQ=$(field 'd["name"]')
+REQ_UID=$(field 'd["uid"]')
 [[ $(field 'd["requestedBy"]') == user01@example.com ]] || fail "2 requestedBy: $(cat "$W/api")"
 kubectl -n "$NS" get "servers.$G" time-b >/dev/null 2>&1 && fail "2 server exists before approval"
-code=$(api POST "/api/server-requests/$REQ/approve" '{}')
+code=$(api POST "/api/server-requests/$REQ/approve" "{\"uid\":\"$REQ_UID\"}")
 [[ "$code" == 403 ]] || fail "2 viewer approved: $code"
 code=$(api POST /api/server-requests "{\"serverName\":\"time-c\",\"image\":\"ghcr.io/stacklok/dockyard/uvx/mcp-server-time:2026.8.18\"}")
 [[ "$code" == 400 && "$(cat "$W/api")" == *digest* ]] || fail "2 tag accepted: $code $(cat "$W/api")"
@@ -48,7 +49,8 @@ sign_in keycloak user11 user11-test-pass
 code=$(api POST /api/server-requests "{\"serverName\":\"time-c\",\"image\":\"$IMAGE\"}")
 [[ "$code" == 201 ]] || fail "3 user11 request: $code"
 OWN=$(field 'd["name"]')
-code=$(api POST "/api/server-requests/$OWN/approve" '{}')
+OWN_UID=$(field 'd["uid"]')
+code=$(api POST "/api/server-requests/$OWN/approve" "{\"uid\":\"$OWN_UID\"}")
 [[ "$code" == 403 && "$(cat "$W/api")" == *"another approver"* ]] || fail "3 own approval: $code $(cat "$W/api")"
 sign_in keycloak user10 user10-test-pass
 DAY3=$(date -u +%Y-%m-%d); NEXT3=$(date -u -v+1d +%Y-%m-%d 2>/dev/null || date -u -d tomorrow +%Y-%m-%d)
@@ -58,7 +60,7 @@ sign_in keycloak user11 user11-test-pass
 pass "3 user11 (approver) cannot approve his own request (403, recorded as approve-refused / own request): $(field 'd["error"]')"
 
 # 4 · user11 approves user01's request: the Server is created with the record, starts, and lists its tools
-code=$(api POST "/api/server-requests/$REQ/approve" '{"comment":"digest matches the catalog"}')
+code=$(api POST "/api/server-requests/$REQ/approve" "{\"comment\":\"digest matches the catalog\",\"uid\":\"$REQ_UID\"}")
 [[ "$code" == 200 ]] || fail "4 approve: $code $(cat "$W/api")"
 [[ $(kubectl -n "$NS" get "servers.$G" time-b -o jsonpath='{.metadata.annotations.ambitproject\.dev/approved-by} {.metadata.annotations.ambitproject\.dev/requested-by} {.spec.image}') == "user11@example.com user01@example.com $IMAGE" ]] ||
   fail "4 server record: $(kubectl -n "$NS" get "servers.$G" time-b -o yaml)"
@@ -66,7 +68,7 @@ code=$(api POST "/api/server-requests/$REQ/approve" '{"comment":"digest matches 
 kubectl -n "$NS" wait "servers.$G" time-b --for=condition=Ready --timeout=300s >/dev/null || fail "4 time-b not Ready"
 for _ in $(seq 1 60); do n=$(kubectl -n "$NS" get "servers.$G" time-b -o jsonpath='{.status.tools[*].name}'); [[ -n "$n" ]] && break; sleep 1; done
 [[ "$n" == "convert_time get_current_time" ]] || fail "4 time-b tools: '$n'"
-code=$(api POST "/api/server-requests/$REQ/deny" '{}')
+code=$(api POST "/api/server-requests/$REQ/deny" "{\"uid\":\"$REQ_UID\"}")
 [[ "$code" == 409 ]] || fail "4 second decision: $code"
 pass "4 user11 approved; time-b created with requested-by user01, approved-by user11, exact digest; Running with tools: $n"
 
@@ -101,7 +103,7 @@ pass "7 user01's own access page: $got"
 # 8 · issue #112: requests, decisions and refused attempts are audit records (Audit page API and otel_logs) and Events
 ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 sign_in keycloak user10 user10-test-pass
-code=$(api POST "/api/server-requests/$OWN/deny" '{"comment":"duplicate of time-b"}')
+code=$(api POST "/api/server-requests/$OWN/deny" "{\"comment\":\"duplicate of time-b\",\"uid\":\"$OWN_UID\"}")
 [[ "$code" == 200 ]] || fail "8 deny: $code $(cat "$W/api")"
 day=$(date -u +%Y-%m-%d); next=$(date -u -v+1d +%Y-%m-%d 2>/dev/null || date -u -d tomorrow +%Y-%m-%d)
 seen() { field '" ".join(sorted("%s:%s:%s:%s" % (e["action"], e["server"], e["actor"].split("@")[0], e["role"]) for e in d["events"] if e["request"] in ("'"$REQ"'", "'"$OWN"'")))'; }

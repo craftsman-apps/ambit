@@ -44,8 +44,8 @@ On a wide screen (1280 px or wider) the quick look is a column beside the list; 
 `/models/<name>` has these sections, in this order:
 
 1. **Header:** display name, object name, status, and the actions **Test**, **Edit price** and **Change key** (admins). **⋯** holds **Delete…**.
-2. **Problem banner:** the reason when the model is Degraded. The list shows the same reason under the status.
-3. **Facts:** the name clients send, the provider and (admins) where the key comes from. The console never shows a key value.
+2. **Problem banner:** the reason when the model is Degraded, and when its base URL contains a user name or password. The list shows the same reason under the status.
+3. **Facts:** the name clients send, the provider, the base URL when it has one (admins), and (admins) where the key comes from. The console never shows a key value.
 4. **Who can use it:** each access rule that names the model, as a link. If none does, the page says the model is closed to everyone until a rule names it, and offers **New access rule**. A person who is not an admin sees only the rules that include them; with none, the page says the model is not open to them.
 5. **Price** and **Budgets that apply:** the price, and the budgets of the groups that can use the model (admins).
 6. **Test this model:** the **Send test call** button and a call to copy.

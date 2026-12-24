@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { type Setup, setup, snap, panel, row, signInIfLive } from "./detail-mock";
+import { glm, type Setup, setup, snap, panel, row, signInIfLive } from "./detail-mock";
 
 // The model page (issue 479): list, panel, page, test snippet, price, budgets, key. The kit's contract is in detail-kit.spec.ts.
 test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
@@ -14,6 +14,13 @@ test.describe("model page", () => {
     await expect(panel(page).getByTestId("problems")).toContainText("Degraded: The provider rejected the key (401)");
     await page.goto("/models/free-model");
     await expect(page.getByTestId("problems")).toContainText("Degraded: The provider rejected the key (401)");
+  });
+
+  test("a model whose base URL contains a user name or password says what to change", async ({ page }) => {
+    await setup(page, { models: [{ ...glm, baseURL: "https://***@vllm.example/v1" }] });
+    await page.goto("/models/z-ai-glm-5-3");
+    await expect(page.getByTestId("problems")).toContainText("The base URL contains a user name or password");
+    await expect(page.getByTestId("problems")).toContainText("Change spec.baseURL");
   });
 
   test("the test snippet uses the name clients send and the gateway address, and explains each answer", async ({ page }) => {

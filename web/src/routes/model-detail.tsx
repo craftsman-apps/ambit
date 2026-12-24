@@ -151,6 +151,7 @@ function ModelTop({ m, test, actions, menu }: { m: ModelView; test: React.ReactN
       <Facts items={[
         ["Name clients send", <span className="font-mono">{m.model}</span>],
         ["Provider", providerName[m.provider] ?? m.provider],
+        ...(admin && m.baseURL ? [["Base URL", <span className="break-all font-mono" data-testid="model-base-url">{m.baseURL}</span>] as [string, React.ReactNode]] : []),
         ...(admin ? [["Key", keySource(m)] as [string, string]] : []),
       ]} />
       <WhoCanUse m={m} />

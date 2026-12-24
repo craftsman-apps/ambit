@@ -45,7 +45,7 @@ func TestGitOpsRequestFollowsItsPullRequest(t *testing.T) {
 		return RequestView{}
 	}
 	approve := func(r RequestView) *httptest.ResponseRecorder {
-		return do(t, h, "POST", "/api/server-requests/"+r.Name+"/approve", user11, DecisionInput{Comment: "ok"})
+		return do(t, h, "POST", "/api/server-requests/"+r.Name+"/approve", user11, DecisionInput{UID: r.UID, Comment: "ok"})
 	}
 	branchOf := func(r RequestView) string {
 		var q v1.ServerRequest
@@ -71,7 +71,7 @@ func TestGitOpsRequestFollowsItsPullRequest(t *testing.T) {
 	if r := approve(req); r.Code != http.StatusConflict {
 		t.Fatalf("second approve while open: %d %s", r.Code, r.Body)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", user11, DecisionInput{}); r.Code != http.StatusConflict {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", user11, DecisionInput{UID: req.UID}); r.Code != http.StatusConflict {
 		t.Fatalf("deny while open: %d %s", r.Code, r.Body)
 	}
 	if len(repo.files) != 1 {
@@ -122,7 +122,7 @@ func TestGitOpsRequestFollowsItsPullRequest(t *testing.T) {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	repo.states[branchOf(other)] = PullRequestState{Closed: true}
-	if r := do(t, h, "POST", "/api/server-requests/"+other.Name+"/deny", user11, DecisionInput{}); r.Code != http.StatusOK {
+	if r := do(t, h, "POST", "/api/server-requests/"+other.Name+"/deny", user11, DecisionInput{UID: other.UID}); r.Code != http.StatusOK {
 		t.Fatalf("deny after close: %d %s", r.Code, r.Body)
 	}
 }

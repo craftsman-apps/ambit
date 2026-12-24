@@ -352,6 +352,7 @@
         "serverName": "tickets",
         "state": "PullRequestUnknown",
         "transport": "streamable-http",
+        "uid": "uid-1",
         "url": "https://tickets.example/mcp"
       }
     ],

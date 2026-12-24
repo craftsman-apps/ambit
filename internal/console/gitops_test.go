@@ -120,7 +120,7 @@ func TestGitOpsApprovalOpensAPullRequestInsteadOfCreatingTheServer(t *testing.T)
 	h, c, a, repo := gitopsFixture(t)
 	r := do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest})
 	req := decodeAs[RequestView](t, r.Body.String())
-	r = do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{Comment: "ok"})
+	r = do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: req.UID, Comment: "ok"})
 	if r.Code != http.StatusAccepted {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}

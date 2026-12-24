@@ -1,0 +1,1 @@
+- CLI: `ambit upgrade` warns before the question when `console.image.tag` differs from the new version, and ends with a warning when the Ambit Deployments still run another image. A mirror with the right tag, an image named by digest and a tag followed by a digest give no warning.

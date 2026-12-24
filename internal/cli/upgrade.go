@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/craftsman-apps/ambit/internal/cli/assets"
 	"github.com/craftsman-apps/ambit/internal/cli/checks"
@@ -360,6 +362,7 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 	a.warnAuditOn(ctx, p, c, h, app, vals)
 	a.warnValkeyVolume(ctx, p, c, h, app, vals)
 	warnGatewayNamespaces(p, ns, vals)
+	warnPinnedConsoleImage(p, vals, charts)
 	if f.dryRun {
 		p.Line("%s (dry run)", target)
 	} else if err := kube.Confirm(p, a.stdin(), a.stdinTTY(), a.g.yes, []string{target}, "Upgrade?"); err != nil {
@@ -412,7 +415,85 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 	if reuse {
 		vals = overlay // the stored values are Helm's to reuse; only the files go on top
 	}
-	return a.applyAndCheck(ctx, p, c, h, charts, vals, plan, update, f.timeout, "upgraded", "ambit upgrade", names, opts)
+	return a.applyAndCheck(ctx, p, c, h, charts, vals, plan, update, f.timeout, "upgraded", "ambit upgrade", names, opts, true)
+}
+
+// imageTagVersion is the tag of a console.image.tag value without a digest that follows it ("0.11.0@sha256:..." is 0.11.0).
+func imageTagVersion(v string) string {
+	if i := strings.Index(v, "@"); i >= 0 {
+		return v[:i]
+	}
+	return v
+}
+
+// warnPinnedConsoleImage says, before the question, that console.image.tag in the values that the upgrade applies is not
+// the version of the new chart: the Ambit pods would keep that image (#1293). A mirror with the right tag and a tag
+// followed by a digest give no warning.
+func warnPinnedConsoleImage(p *out.Printer, vals map[string]any, charts local.Charts) {
+	if charts.Version == "dev" || charts.Dir != "" {
+		return
+	}
+	tag, _ := lookup(vals, "console.image.tag").(string)
+	if tag == "" || imageTagVersion(tag) == charts.Version {
+		return
+	}
+	p.Line("%s console.image.tag is %s, but this upgrade installs %s: the Ambit pods keep the %s image.", p.Mark("warn"), tag, charts.Version, tag)
+	p.Line("  Set console.image.tag to %s in your values file and pass it with -f (add --reuse-values to keep the other stored values), or with Helm: --reset-then-reuse-values --set console.image.tag=%s.", charts.Version, charts.Version)
+}
+
+// imageRepoTag splits an image into its repository and tag. digestOnly is true for an image named only by a digest
+// (repo@sha256:...), which is accepted as it is.
+func imageRepoTag(image string) (repo, tag string, digestOnly bool) {
+	base := image
+	hasDigest := false
+	if i := strings.Index(base, "@"); i >= 0 {
+		base, hasDigest = base[:i], true
+	}
+	slash := strings.LastIndex(base, "/")
+	colon := strings.LastIndex(base, ":")
+	if colon > slash {
+		return base[:colon], base[colon+1:], false
+	}
+	return base, "", hasDigest
+}
+
+// consoleImageProblem compares the images of the Ambit Deployments with the version of the chart (#1293). It lists
+// only containers whose repository is the console image repository; a digest-only image and the right tag pass.
+func consoleImageProblem(ctx context.Context, c *kube.Clients, ns string, all map[string]any, allErr error, target string) string {
+	if target == "dev" || target == "" {
+		return ""
+	}
+	repo := "ghcr.io/craftsman-apps/ambit-console"
+	if allErr == nil {
+		if r, ok := lookup(all, "console.image.repository").(string); ok && r != "" {
+			repo = r
+		}
+	}
+	deps, err := c.Kube.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return ""
+	}
+	var bad []string
+	check := func(deploy string, name, image string) {
+		r, tag, digestOnly := imageRepoTag(image)
+		if r != repo || (tag == "" && digestOnly) || tag == target {
+			return
+		}
+		bad = append(bad, fmt.Sprintf("%s (%s) runs %s", deploy, name, image))
+	}
+	for _, d := range deps.Items {
+		for _, ct := range d.Spec.Template.Spec.InitContainers {
+			check(d.Name, ct.Name, ct.Image)
+		}
+		for _, ct := range d.Spec.Template.Spec.Containers {
+			check(d.Name, ct.Name, ct.Image)
+		}
+	}
+	if len(bad) == 0 {
+		return ""
+	}
+	sort.Strings(bad)
+	return fmt.Sprintf("The Ambit Deployments do not run the image of %s: %s", target, strings.Join(bad, "; "))
 }
 
 // warnServerNames shows, before the question, the Servers that check H10 names: a Server that runs from an image, speaks

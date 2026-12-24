@@ -42,6 +42,7 @@ rollout() {
   kubectl -n "$NS" rollout status "$1" --timeout=300s >/dev/null || fail "$2: $1 did not become ready"
   # rollout status returns while the old pods still end, and the next step restarts ClickHouse at once
   wait_for 120 "[[ -z \"\$(kubectl -n $NS get pods -o jsonpath='{.items[*].metadata.deletionTimestamp}')\" ]]" || fail "$2: old pods of $1 did not end"
+  sleep 3 # a collector that ended at most 2 s before ClickHouse goes away counts as store-away
 }
 exists() { kubectl -n "$NS" get "$1" >/dev/null 2>&1; }
 
@@ -59,6 +60,8 @@ for i in $(seq 1 "$ROUNDS"); do
   for w in "${parts[@]}"; do
     kubectl -n "$NS" rollout restart "$w" >/dev/null || fail "1: restart of $w"
     rollout "$w" 1
+    # a collector that stops up to 45 s after ClickHouse is ready again gives a store-away record
+    [[ "$w" != statefulset/* ]] || sleep 45
   done
   echo "clean restart $i of $ROUNDS done"
 done

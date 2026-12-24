@@ -734,6 +734,8 @@ def parse_counts_row(cols):
 
 
 KILL_WINDOW_SECONDS = 2.0
+GAP_BEFORE_SECONDS = 3.0  # where the console starts an audit-gap record, before the end (internal/console, gapBefore)
+GAP_AFTER_SECONDS = 3.0  # how long after a restarted collector's start its record lasts (internal/console, gapAfter)
 KILL_END_TOLERANCE_SECONDS = 1.0
 GAP_RANGE_TOLERANCE_SECONDS = 1.0
 RESTARTS_GAP_PART = {"gateway": "gateway", "guard": "guard", "collector": "collector",
@@ -849,6 +851,31 @@ def whole_seconds(t):
     return int(t.replace(microsecond=0).timestamp())
 
 
+def read_settle_file(path):
+    """The seconds each window needed to settle, written by ap9_wait_records: wid seconds confirmed."""
+    return {cols[0]: int(cols[1]) for cols in read_tsv(path) if len(cols) >= 2 and cols[1].isdigit()}
+
+
+def split_gaps_before_suite(gap_status, quiet_started):
+    """Takes the audit-gap records that ended before the quiet time started out of gap_status and returns them: they
+    are from before this suite (the stress suite before can leave the gateway being killed). Record times have whole
+    seconds, so a record that ends in the same second counts as during the suite."""
+    first = parse_time(quiet_started) if quiet_started else None
+    before = {}
+    if first is None:
+        return []
+    for st in gap_status.values():
+        kept = []
+        for g in st["gaps"]:
+            to_dt = parse_time(g.get("to"))
+            if to_dt is not None and whole_seconds(to_dt) < whole_seconds(first):
+                before[g.get("id")] = {k: g.get(k) for k in ("id", "part", "reason", "from", "to")}
+            else:
+                kept.append(g)
+        st["gaps"] = kept
+    return sorted(before.values(), key=lambda g: (g["from"] or "", g["id"] or ""))
+
+
 def cmd_restarts(args):
     with open(args.meta, encoding="utf-8") as f:
         meta = json.load(f)
@@ -871,6 +898,7 @@ def cmd_restarts(args):
         console_answered_raw = cols[14] if len(cols) > 14 else ""
         console_before_raw = cols[15] if len(cols) > 15 else ""
         console_after_raw = cols[16] if len(cols) > 16 else ""
+        container_ready = cols[17] if len(cols) > 17 else ""
         if wid not in windows:
             windows[wid] = {
                 "id": wid,
@@ -886,6 +914,7 @@ def cmd_restarts(args):
                 "stop_started": stop_started or None,
                 "ready_after_seconds": round(float(ready_after), 2) if ready_after not in ("", None) else None,
                 "container_ended": container_ended or None,
+                "container_ready": container_ready or None,
                 "away_seconds": parse_optional_float(away_raw),
                 "console_actions_sent": parse_optional_int(console_sent_raw),
                 "console_actions_answered": parse_optional_int(console_answered_raw),
@@ -1002,6 +1031,12 @@ def cmd_restarts(args):
     gap_status = read_gaps_file(args.gaps) if args.gaps and os.path.exists(args.gaps) else {}
     matched_status = read_matched_file(args.matched) if args.matched and os.path.exists(args.matched) else {}
     console_status = read_console_file(args.console) if args.console and os.path.exists(args.console) else {}
+    settle = read_settle_file(args.settle) if args.settle and os.path.exists(args.settle) else {}
+    quiet_started = next((windows[w]["window_started"] for w in order if windows[w]["kind"] == "quiet"), "")
+    gaps_before = split_gaps_before_suite(gap_status, quiet_started)
+    for g in gaps_before:
+        print(f"audit-gap record from before the suite (information): {g['part']}/{g['reason']} from {g['from']} "
+              f"to {g['to']} ({g['id']})")
 
     out_windows = []
     totals = {"calls_sent": 0, "calls_skipped": 0, "completed": 0, "errors": 0, "statuses": {},
@@ -1169,6 +1204,7 @@ def cmd_restarts(args):
             "query_errors": c["query_errors"],
             "metrics_errors": c["metrics_errors"],
             "incomplete_count": not confirmed,
+            "settle_seconds": settle.get(wid),
             "load_errors": w["load_errors"],
             "hash_errors": w["hash_errors"],
             "dispatch_time_errors": w["dispatch_time_errors"],
@@ -1225,6 +1261,12 @@ def cmd_restarts(args):
             container_end_dt = parse_time(w["container_ended"]) if w["container_ended"] else None
             out["planned"] = planned
             out["container_ended"] = w["container_ended"]
+            out["container_ready"] = w["container_ready"]
+            # Only a killed collector can lose records after its end: what is sent to it before the replacement is ready.
+            # The senders of every other part end with it.
+            ready_dt = None
+            if w["target"] == "collector" and w["container_ready"]:
+                ready_dt = parse_time(w["container_ready"])
             out["away_seconds"] = w["away_seconds"]
             out["away_seconds_expected"] = None
             out["console_actions_sent"] = w["console_actions_sent"]
@@ -1352,7 +1394,7 @@ def cmd_restarts(args):
                         gap_fields["gap_ok"] = True
                         gap_fields["gap_problem"] = ""
                         gap_fields["gap_record"] = recs[0]
-                    # Point 7: the time range must be from <= to, near end-2 s and near the container end.
+                    # Point 7: the time range must be from <= to, near end-3 s and near the container end.
                     if len(recs) == 1:
                         gr = recs[0]
                         gf, gt = parse_time(gr.get("from")), parse_time(gr.get("to"))
@@ -1366,13 +1408,17 @@ def cmd_restarts(args):
                             range_problem = "the audit-gap record cannot be checked without the container end time"
                         else:
                             exp_to = container_end_dt
-                            exp_from = container_end_dt - datetime.timedelta(seconds=KILL_WINDOW_SECONDS)
-                            if abs((gt - exp_to).total_seconds()) > GAP_RANGE_TOLERANCE_SECONDS:
+                            latest_to = exp_to  # the collector's record lasts until its replacement takes records
+                            if ready_dt is not None:
+                                latest_to = max(exp_to, ready_dt + datetime.timedelta(seconds=GAP_AFTER_SECONDS))
+                            exp_from = container_end_dt - datetime.timedelta(seconds=GAP_BEFORE_SECONDS)
+                            if not (-GAP_RANGE_TOLERANCE_SECONDS <= (gt - exp_to).total_seconds()
+                                    <= (latest_to - exp_to).total_seconds() + GAP_RANGE_TOLERANCE_SECONDS):
                                 range_problem = (f"the audit-gap record ends {gr.get('to')} which is not within "
                                                  f"{GAP_RANGE_TOLERANCE_SECONDS:g} s of the container end {w['container_ended']}")
                             elif abs((gf - exp_from).total_seconds()) > GAP_RANGE_TOLERANCE_SECONDS:
                                 range_problem = (f"the audit-gap record starts {gr.get('from')} which is not within "
-                                                 f"{GAP_RANGE_TOLERANCE_SECONDS:g} s of {KILL_WINDOW_SECONDS:g} s before "
+                                                 f"{GAP_RANGE_TOLERANCE_SECONDS:g} s of {GAP_BEFORE_SECONDS:g} s before "
                                                  f"the container end {w['container_ended']}")
                             else:
                                 range_ok = True
@@ -1401,6 +1447,9 @@ def cmd_restarts(args):
                 if recency_measurable:
                     times = w["dispatch_times"]
                     within = outside = without = 0
+                    after_end = KILL_END_TOLERANCE_SECONDS
+                    if ready_dt is not None:
+                        after_end = max(after_end, (ready_dt - container_end_dt).total_seconds())
                     ages = []
                     for h in lost_hashes:
                         t = times.get(h)
@@ -1409,7 +1458,7 @@ def cmd_restarts(args):
                             continue
                         age = (container_end_dt - t).total_seconds()
                         ages.append(age)
-                        if -KILL_END_TOLERANCE_SECONDS <= age <= KILL_WINDOW_SECONDS + KILL_END_TOLERANCE_SECONDS:
+                        if -after_end <= age <= KILL_WINDOW_SECONDS + KILL_END_TOLERANCE_SECONDS:
                             within += 1
                         else:
                             outside += 1
@@ -1583,6 +1632,7 @@ def cmd_restarts(args):
     doc["quiet"] = quiet
     doc["stops"] = out_windows
     doc["totals"] = totals
+    doc["audit_gap_records_before_suite"] = {"count": len(gaps_before), "records": gaps_before}
     doc["format_version"] = 2 if current_format else None
     doc["allow_duplicates"] = allow_duplicates
     if allow_duplicates is True:
@@ -1614,7 +1664,7 @@ def cmd_restarts(args):
                  "-1 written with no HTTP answer, was dispatched within 2 s before the container ended (finishedAt "
                  "is whole seconds, so 1 s tolerance applies on both sides: -1 s to +3 s around finishedAt), and "
                  "exactly one audit-gap record for the part, reason unclean-stop, with a range from/to near "
-                 "end-2 s/end, covers every lost record",
+                 "end-3 s/end, covers every lost record",
         "console_records": "a planned console stop needs answered console requests before and after the stop and "
                            "must store one console audit record for every console action the console answered (401); "
                            "a lost console record fails the suite",
@@ -3520,6 +3570,7 @@ def main():
     pr.add_argument("--gaps", default="", help="TSV of per-window audit-gap query results (wid ok / wid gap ... / wid error ...)")
     pr.add_argument("--matched", default="", help="TSV of per-window matched hash lists (wid ok / wid hash H / wid error ...)")
     pr.add_argument("--console", default="", help="TSV of per-window console refusal record counts (wid ok records suppressed)")
+    pr.add_argument("--settle", default="", help="TSV of the seconds each window needed to settle (wid seconds confirmed)")
     pr.add_argument("--meta", required=True)
     pr.add_argument("--out", required=True)
     pr.set_defaults(func=cmd_restarts)

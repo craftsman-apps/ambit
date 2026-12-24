@@ -50,8 +50,10 @@
 # Kills: kill:gateway and kill:collector SIGKILL the first container through crictl (as test/step12.sh). Lost records
 #   are allowed only from the last seconds: every lost request must have been dispatched within 2 s before the
 #   container ended (its finishedAt time from the Pod status; whole seconds, so 1 s tolerance applies on both
-#   sides: age -1 s to 3 s), and exactly one audit-gap record (ambit.kind = audit-gap, docs/audit.md) for the killed
-#   part with reason unclean-stop must have a valid range near end-2 s/end and cover every lost record. The JSON
+#   sides: age -1 s to 3 s; for the collector a request dispatched after the end is also allowed until the new
+#   container was ready, container_ready), and exactly one audit-gap record (ambit.kind = audit-gap, docs/audit.md) for
+#   the killed part with reason unclean-stop must have a valid range near end-3 s/end (collector: up to 3 s after
+#   container_ready) and cover every lost record. The JSON
 #   fields are planned, container_ended, kill_window_seconds, kill_recency_*, lost_records_*_kill_window,
 #   gap_*, and the matched hashes are queried per kill window to name the lost hashes.
 # Console records (issue 394): during a planned console stop a small load on the host calls GET /api/keys without a
@@ -64,7 +66,7 @@
 #   measure an upgrade from a previous release.
 # Settings (environment): RATE (25 per path, total 2*RATE), BEFORE (15 s of load before the stop), AFTER (30 s of load
 #   after the pod is Ready and SETTLE), SETTLE (5 s between Ready and the phase change), QUIET (20 s quiet run),
-#   DRAIN_TIMEOUT (120 s to wait for ClickHouse records to settle), DRAIN_STABLE (35 s of drained unchanged counts
+#   DRAIN_TIMEOUT (300 s to wait for ClickHouse records to settle), DRAIN_STABLE (35 s of drained unchanged counts
 #   accepted as settled), READY_TIMEOUT (300 s for a pod to be Ready), REQUEST_TIMEOUT (10s, a request that takes
 #   longer counts as a transport error), MAX_IN_FLIGHT (512; excess ticks are skipped and counted in calls_skipped),
 #   STOPS ("gateway guard collector clickhouse clickhouse:12m collector+clickhouse console controller kill:gateway
@@ -79,7 +81,7 @@
 # (null), candidate {chart_version,commit,image}, settings, machine {hostname,runner,os,kernel,arch,cpu_model,
 # cpu_cores,memory_bytes,kind_version,kubernetes_version}, started, finished. Suite fields: quiet{...}, stops[]{id,
 # kind,planned,method,target,pod,run_id,window_started,window_ended,error,stop_started,ready_after_seconds,
-# container_ended,away_seconds,calls_sent,calls_skipped,completed,errors,answered,not_answered,statuses,
+# container_ended,container_ready,away_seconds,calls_sent,calls_skipped,completed,errors,answered,not_answered,statuses,
 # dispatched_session_hashes,records_stored,records_distinct,duplicate_records,duplicate_hashes,missing_records,
 # lost_records,not_connected_requests,not_connected_without_record,unanswered_requests,unanswered_without_record,extra_distinct_records,extra_records,
 # lost_answered_records,unrelated_session_rows,count_confirmed,
@@ -115,7 +117,9 @@ BEFORE=${BEFORE:-15}
 AFTER=${AFTER:-30}
 SETTLE=${SETTLE:-5}
 QUIET=${QUIET:-20}
-DRAIN_TIMEOUT=${DRAIN_TIMEOUT:-120}
+# The limit for a count to settle. After the 12 minute ClickHouse outage the collector waits up to 45 s for its next
+# try, then sends the backlog, and then the count must stay unchanged for DRAIN_STABLE (35 s).
+DRAIN_TIMEOUT=${DRAIN_TIMEOUT:-300}
 DRAIN_STABLE=${DRAIN_STABLE:-35}
 READY_TIMEOUT=${READY_TIMEOUT:-300}
 REQUEST_TIMEOUT=${REQUEST_TIMEOUT:-10s}
@@ -376,7 +380,8 @@ ap9_time_sql() { python3 -c 'import datetime; print(datetime.datetime.now(dateti
 # collect_window_hashes WID: concatenate the session hash files of the window's started loads (from stats.tsv) into
 # $RAW/hashes-WID.txt. The hashes are the ones of the requests actually dispatched by the load tool.
 collect_window_hashes() {
-  local wid=$1 out="$RAW/hashes-$1.txt" sf hf
+  local wid=$1 out sf hf
+  out="$RAW/hashes-$(ap9_load_tag "$1").txt"
   : > "$out"
   while IFS= read -r sf; do
     [[ -n "$sf" ]] || continue
@@ -387,7 +392,8 @@ collect_window_hashes() {
 # write_incomplete_counts WID: a counts row marked incomplete (used when the stop itself failed and no drained count
 # is meaningful); the writer reports the stop error and incomplete_counts with pass false.
 write_incomplete_counts() {
-  local wid=$1 hfile="$RAW/hashes-$1.txt" cnt=0
+  local wid=$1 hfile cnt=0
+  hfile="$RAW/hashes-$(ap9_load_tag "$1").txt"
   [[ -s "$hfile" ]] && cnt=$(wc -l < "$hfile" | tr -d ' ')
   printf '%s\t%s\t\t\t\t\t\tfalse\tfalse\t0\t0\n' "$wid" "$cnt" >> "$RAW/counts.tsv"
   echo "  $wid: audit count incomplete (the stop failed)"
@@ -401,8 +407,8 @@ update_stop_row() {
 import sys
 path = sys.argv[1]
 vals = [x.replace("\t", " ").replace("\n", " ") for x in sys.argv[2:]]
-vals = (vals + [""] * 16)[:16]
-wid, method, comp, runid, ss, ra, pod, ws, we, err, ce, away, cs, ca, cb, caf = vals
+vals = (vals + [""] * 17)[:17]
+wid, method, comp, runid, ss, ra, pod, ws, we, err, ce, away, cs, ca, cb, caf, cr = vals
 try:
     lines = [x for x in open(path).read().splitlines() if x.strip()]
 except OSError:
@@ -412,14 +418,14 @@ done = False
 for line in lines:
     cols = line.split("\t")
     if len(cols) >= 2 and cols[0] == wid and cols[1] == "stop":
-        cols = (cols + [""] * 17)[:17]
-        cols[2:17] = [method, comp, runid, ss, ra, pod, ws, we, err, ce, away, cs, ca, cb, caf]
+        cols = (cols + [""] * 18)[:18]
+        cols[2:18] = [method, comp, runid, ss, ra, pod, ws, we, err, ce, away, cs, ca, cb, caf, cr]
         out.append("\t".join(cols))
         done = True
     else:
         out.append(line)
 if not done:
-    out.append("\t".join([wid, "stop", method, comp, runid, ss, ra, pod, ws, we, err, ce, away, cs, ca, cb, caf]))
+    out.append("\t".join([wid, "stop", method, comp, runid, ss, ra, pod, ws, we, err, ce, away, cs, ca, cb, caf, cr]))
 open(path, "w").write("\n".join(out) + "\n")
 PY
 }
@@ -475,7 +481,9 @@ ap9_collector_metrics() {
 
 # --- quiet run: the same count with no pod stopped must lose 0 records and have no duplicates
 : > "$RAW/manifest.tsv"; : > "$RAW/stats.tsv"; : > "$RAW/counts.tsv"; : > "$RAW/summary.log"
-: > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"
+: > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"; : > "$RAW/settle.tsv"
+# The stress suite before can end with the gateway still being killed: its records must not fall into this suite.
+ap9_wait_stable_pods || fail "the Ambit pods are not stable before the quiet run"
 runid="${PREFIX}-quiet"
 echo "=== quiet run (${QUIET}s, no pod stopped)"
 quiet_error=""
@@ -550,7 +558,7 @@ if [[ -z "$quiet_error" ]]; then
     runid="${PREFIX}-${stop_tag}"
     echo "=== stop $id ($method on $comp)"
     window_started=""; stop_started=""; ready_after=""; ready_pod=""; pod=""; old_uid=""; old_uids=""; old_restarts=0
-    container_ended=""; stop_away=""; console_sent=""; console_answered=""; console_before=""; console_after=""
+    container_ended=""; container_ready=""; stop_away=""; console_sent=""; console_answered=""; console_before=""; console_after=""
     console_started=false; stop_started_sql=""; ready_sql=""
     if [[ -z "$STOP_ERROR" ]]; then
       if ! prepare_mcp_try; then STOP_ERROR="no MCP session through the gateway before the stop"; fi
@@ -572,7 +580,7 @@ if [[ -z "$quiet_error" ]]; then
         [[ "$method" == crictl-kill ]] && old_restarts=$(ap9_restarts "$pod" || echo 0)
       fi
       window_started=$(ap9_time_sql)
-      if $measure_console; then start_console_load "$RAW/console-load-$id.txt"; console_started=true; fi
+      if $measure_console; then start_console_load "$RAW/console-load-$stop_tag.txt"; console_started=true; fi
       if ! start_load_tag llm "$id-during-llm" "$runid"; then STOP_ERROR="could not start the during load for $id ($comp)"; fi
     fi
     if [[ -z "$STOP_ERROR" ]]; then
@@ -598,6 +606,7 @@ if [[ -z "$quiet_error" ]]; then
           STOP_ERROR="crictl kill on $pod failed"
         elif ap9_wait_restarted "$pod" "$old_restarts" "$READY_TIMEOUT"; then
           ready_pod=$pod
+          container_ready=$(ap9_time_sql) # the new container: a lost call later than this is not from the kill
           container_ended=$(ap9_container_ended "$pod" || true)
           [[ -n "$container_ended" ]] || STOP_ERROR="container end time of $pod was not recorded after the kill"
         else
@@ -690,16 +699,16 @@ if [[ -z "$quiet_error" ]]; then
     fi
     if $console_started; then
       stop_console_load
-      if [[ -f "$RAW/console-load-$id.txt" ]]; then
-        console_sent=$(wc -l < "$RAW/console-load-$id.txt" | tr -d ' ')
-        console_answered=$(awk -F'\t' '$2=="401"{n++} END{print n+0}' "$RAW/console-load-$id.txt")
+      if [[ -f "$RAW/console-load-$stop_tag.txt" ]]; then
+        console_sent=$(wc -l < "$RAW/console-load-$stop_tag.txt" | tr -d ' ')
+        console_answered=$(awk -F'\t' '$2=="401"{n++} END{print n+0}' "$RAW/console-load-$stop_tag.txt")
         if [[ -n "$stop_started_sql" ]]; then
-          console_before=$(awk -F'\t' -v s="$stop_started_sql" '$2=="401" && $1 < s {n++} END{print n+0}' "$RAW/console-load-$id.txt")
+          console_before=$(awk -F'\t' -v s="$stop_started_sql" '$2=="401" && $1 < s {n++} END{print n+0}' "$RAW/console-load-$stop_tag.txt")
         else
           console_before=0
         fi
         if [[ -n "$ready_sql" ]]; then
-          console_after=$(awk -F'\t' -v r="$ready_sql" '$2=="401" && $1 >= r {n++} END{print n+0}' "$RAW/console-load-$id.txt")
+          console_after=$(awk -F'\t' -v r="$ready_sql" '$2=="401" && $1 >= r {n++} END{print n+0}' "$RAW/console-load-$stop_tag.txt")
         else
           console_after=0
         fi
@@ -709,14 +718,14 @@ if [[ -z "$quiet_error" ]]; then
     fi
     window_ended=$(ap9_time_sql)
     [[ -n "$window_started" ]] || window_started=$window_ended
-    update_stop_row "$id" "$method" "$comp" "$runid" "$stop_started" "$ready_after" "$ready_pod" "$window_started" "$window_ended" "$STOP_ERROR" "$container_ended" "$stop_away" "$console_sent" "$console_answered" "$console_before" "$console_after"
+    update_stop_row "$id" "$method" "$comp" "$runid" "$stop_started" "$ready_after" "$ready_pod" "$window_started" "$window_ended" "$STOP_ERROR" "$container_ended" "$stop_away" "$console_sent" "$console_answered" "$console_before" "$console_after" "$container_ready"
     collect_window_hashes "$id"
     if [[ -n "$STOP_ERROR" ]]; then
       echo "  $id: STOP FAILED: $STOP_ERROR" | tee -a "$RAW/summary.log"
       write_incomplete_counts "$id"
       break
     fi
-    ap9_wait_records "$id" "$RAW/hashes-$id.txt" "$window_started" "$window_ended"
+    ap9_wait_records "$id" "$RAW/hashes-$stop_tag.txt" "$window_started" "$window_ended"
     if declare -F ap9_wait_extras >/dev/null 2>&1; then
       ap9_wait_extras "$id" "$window_started" "$window_ended" "$console_started"
     fi
@@ -737,7 +746,7 @@ python3 test/ap9_report.py meta --suite restarts --started "$STARTED" --finished
   --set candidate_image="$CANDIDATE_IMAGE" --set candidate_version="$CANDIDATE_VERSION" \
   --set audit="on (chart default)" --set out="$OUT" --out "$RAW/meta.json"
 python3 test/ap9_report.py restarts --manifest "$RAW/manifest.tsv" --stats "$RAW/stats.tsv" --counts "$RAW/counts.tsv" \
-  --gaps "$RAW/gaps.tsv" --matched "$RAW/matched.tsv" --console "$RAW/console.tsv" \
+  --gaps "$RAW/gaps.tsv" --matched "$RAW/matched.tsv" --console "$RAW/console.tsv" --settle "$RAW/settle.tsv" \
   --meta "$RAW/meta.json" --out "$OUT/restarts.json"
 python3 - "$OUT/restarts.json" <<'PY'
 import json, sys

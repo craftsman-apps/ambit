@@ -333,8 +333,13 @@ func (b *Budgets) views(ctx context.Context) ([]BudgetView, error) {
 	if err != nil {
 		slog.Warn("budget counts not read", "err", err)
 	}
+	effectiveBudgets := limitlist.EffectiveBudgets(l.Items)
+	var owned map[string]counters
+	if c != nil {
+		owned = assignCounters(c, effectiveBudgets, now)
+	}
 	effective := map[string]bool{}
-	for _, bu := range limitlist.EffectiveBudgets(l.Items) {
+	for _, bu := range effectiveBudgets {
 		effective[bu.Name] = true
 	}
 	for _, bu := range l.Items {
@@ -351,9 +356,16 @@ func (b *Budgets) views(ctx context.Context) ([]BudgetView, error) {
 		if effective[bu.Name] {
 			v.Places = placesOf(s)
 		}
+		var gc counters
+		if c != nil {
+			gc = owned[s.Group]
+			if gc == nil {
+				gc = counters{}
+			}
+		}
 		var ok bool
-		v.Limits, ok = limitsOf(s, c, since, now)
-		v.CountsMissing = !ok || c == nil || !c.today(&v, now)
+		v.Limits, ok = limitsOf(s, gc, since, now)
+		v.CountsMissing = !ok || c == nil || !gc.today(&v, now)
 		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Group < out[j].Group })

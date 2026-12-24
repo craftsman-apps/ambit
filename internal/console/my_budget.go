@@ -1,0 +1,226 @@
+package console
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	limitlist "github.com/craftsman-apps/ambit/internal/budget"
+	"github.com/craftsman-apps/ambit/internal/identity"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// MyBudget is the answer of GET /api/me/budget: what the signed-in person may use of their Budgets, and nothing of anybody
+// else. The person and the groups come from the session only.
+type MyBudget struct {
+	Budgets       []MyBudgetView `json:"budgets"`
+	CountsMissing bool           `json:"countsMissing"` // the counter store was not read: all use is unknown
+}
+
+// MyBudgetView is one effective Budget of one of the person's groups. Enforced is false when the gateway does not take its
+// limits; the reason is for admins and is not sent.
+type MyBudgetView struct {
+	Group    string          `json:"group"`
+	Enforced bool            `json:"enforced"`
+	Limits   []MyBudgetLimit `json:"limits"`
+}
+
+// MyBudgetLimit is one limit of a Budget. A person limit has Limit, Used and Percent (Used and Percent are nil when the use
+// is unknown: never 0). A group limit has State only, never the group's limit, use or percent: in a small group those would
+// show what another person used. State is empty when the use is unknown.
+type MyBudgetLimit struct {
+	Per      string    `json:"per"`              // "person" or "group"
+	Window   string    `json:"window"`           // "month", "week", "day" or "minute"
+	Kind     string    `json:"kind"`             // "dollars" (estimated) or "requests"
+	Limit    *float64  `json:"limit,omitempty"`   // a person limit only
+	Used     *float64  `json:"used,omitempty"`    // a person limit only
+	Percent  *int      `json:"percent,omitempty"` // a person limit only
+	State    string    `json:"state,omitempty"`   // a group limit only: "available", "almost used" or "reached"
+	ResetsAt time.Time `json:"resetsAt"`
+}
+
+func (c *Catalog) myBudget(w http.ResponseWriter, r *http.Request, s Session) {
+	if c.Budgets == nil {
+		writeErr(w, http.StatusNotFound, "budgets are off")
+		return
+	}
+	out, err := c.ownBudget(r.Context(), c.Budgets, s)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
+}
+
+// ownBudget reads the person's own counters by exact key (no scan): a person limit's key carries the session's address,
+// and a group limit's key is the group's total, of which only the state is sent.
+func (c *Catalog) ownBudget(ctx context.Context, b *Budgets, s Session) (MyBudget, error) {
+	out := MyBudget{Budgets: []MyBudgetView{}}
+	var items v1.BudgetList
+	if err := b.Client.List(ctx, &items, client.InNamespace(b.Namespace)); err != nil {
+		return out, err
+	}
+	now := b.now()
+	eff := limitlist.EffectiveBudgets(items.Items)
+	compiled := limitlist.Compile(eff)
+	enforced := limitlist.EnforcedBudgets(eff, compiled)
+	patterns := patternsOf(eff, now)
+	email, ok := identity.CanonicalEmail(s.Email)
+	if !ok {
+		email = strings.ToLower(strings.TrimSpace(s.Email))
+	}
+	// The counters are kept by address. When the address moved to another person, a window in which the earlier holder used
+	// it is not this person's count. A session that names another person than the address's present holder gets no own use.
+	hideOwn, moved := false, false
+	var since time.Time
+	if c.Keys != nil {
+		h, err := c.holder(ctx, email)
+		switch {
+		case err == nil:
+			moved, since = h.earlier, h.since
+			if s.Person != "" && h.Person != "" && s.Person != h.Person {
+				hideOwn = true
+			}
+		case errors.Is(err, errNoPerson):
+		default:
+			slog.Warn("my budget: the holder of the address is not known", "err", err)
+			hideOwn = true
+		}
+	}
+	groups := map[string]bool{}
+	for _, g := range s.Groups {
+		groups[g] = true
+	}
+	type readSpec struct {
+		view   int
+		limit  int
+		key    string
+		spec   limitlist.Limit
+		cap    float64
+		person bool
+		hidden bool // unknown without reading: an ambiguous key, an earlier holder, or another person
+	}
+	var reads []readSpec
+	for _, bu := range eff {
+		if !groups[bu.Spec.Group] {
+			continue
+		}
+		v := MyBudgetView{Group: bu.Spec.Group, Enforced: enforced[bu.Name], Limits: []MyBudgetLimit{}}
+		budgetIndex := len(out.Budgets)
+		for _, l := range compiled[bu.Spec.Group] {
+			cap, err := strconv.ParseFloat(l.Cap, 64)
+			if err != nil || cap <= 0 {
+				continue
+			}
+			start := limitlist.WindowStart(l.Window, now)
+			row := MyBudgetLimit{Per: "group", Window: l.Window, Kind: l.What, ResetsAt: windowEnd(l.Window, start)}
+			if l.Scope == "user" {
+				row.Per = "person"
+				row.Limit = &cap
+			}
+			p := readSpec{view: budgetIndex, limit: len(v.Limits), spec: l, cap: cap, person: l.Scope == "user"}
+			if l.Scope == "group" {
+				p.key = l.Key(budgetDomain, bu.Spec.Group, "", now)
+				p.hidden = !keyIsMine(patterns, p.key, bu.Spec.Group, l, "")
+			} else {
+				p.key = l.Key(budgetDomain, bu.Spec.Group, email, now)
+				p.hidden = !keyIsMine(patterns, p.key, bu.Spec.Group, l, email) || hideOwn ||
+					moved && !since.Before(start)
+			}
+			v.Limits = append(v.Limits, row)
+			reads = append(reads, p)
+		}
+		out.Budgets = append(out.Budgets, v)
+	}
+	var keys []string
+	seen := map[string]bool{}
+	for _, p := range reads {
+		if p.hidden || seen[p.key] {
+			continue
+		}
+		seen[p.key] = true
+		keys = append(keys, p.key)
+	}
+	values, err := b.readExact(ctx, keys)
+	if err != nil {
+		slog.Warn("my budget: counts not read", "err", err)
+		out.CountsMissing = true
+		values = nil
+	}
+	for _, p := range reads {
+		if p.hidden || values == nil {
+			continue
+		}
+		n := int64(0)
+		if raw, found := values[p.key]; found {
+			n, err = strconv.ParseInt(raw, 10, 64)
+			if err != nil {
+				continue // unreadable: unknown, never 0
+			}
+		}
+		limit := &out.Budgets[p.view].Limits[p.limit]
+		used := float64(n)
+		if p.spec.What == limitlist.Dollars {
+			used /= float64(p.spec.UnitsPerDollar)
+		}
+		percent := int(math.Floor(used/p.cap*100 + 1e-9))
+		if p.person {
+			limit.Used, limit.Percent = &used, &percent
+			continue
+		}
+		switch {
+		case percent >= 100:
+			limit.State = "reached"
+		case percent >= 80:
+			limit.State = "almost used"
+		default:
+			limit.State = "available"
+		}
+	}
+	// Month, week, day, minute; dollars before requests; the group's limit before the person's (the order they came in).
+	for i := range out.Budgets {
+		slices.SortStableFunc(out.Budgets[i].Limits, func(a, b MyBudgetLimit) int {
+			return cmp.Or(slices.Index(windows, a.Window)-slices.Index(windows, b.Window), strings.Compare(a.Kind, b.Kind))
+		})
+	}
+	return out, nil
+}
+
+// readExact gets the values of exact keys on one connection with one MGET per batch. It never scans the store.
+func (b *Budgets) readExact(ctx context.Context, keys []string) (counters, error) {
+	if len(keys) == 0 {
+		return counters{}, nil
+	}
+	conn, err := b.Valkey.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	out := counters{}
+	for batch := range slices.Chunk(keys, 500) {
+		v, err := conn.send(append([]string{"MGET"}, batch...)...)
+		if err != nil {
+			return nil, err
+		}
+		values, ok := v.([]any)
+		if !ok || len(values) != len(batch) {
+			return nil, errors.New("valkey: unexpected MGET reply")
+		}
+		for i, n := range values {
+			if n != nil {
+				out[batch[i]] = fmt.Sprint(n)
+			}
+		}
+	}
+	return out, nil
+}

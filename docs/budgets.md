@@ -265,6 +265,45 @@ and in your own time. A limit for each person has one line per person who used s
   days) after its last counter ends. `BGREWRITEAOF` by hand removes it at once ([Offboarding](offboarding.md#stored-usage-data-of-the-person)).
   The console never sends it to an external Valkey.
 
+## Your own budget
+
+Every signed-in person can see their own budget: the **Your budget** card on the Overview (under **What you can use** for a
+person who is not an admin), and `GET /api/me/budget` with a console session. The person and the groups come from the
+session only: no parameter, header or body can name another person or group. The answer lists each effective Budget of one
+of the person's groups (from the last sign-in; a group removed at the identity provider shows until the next sign-in).
+
+- For each **person** limit: the window (`minute`, `day`, `week` or `month`), the kind (`dollars` or `requests`), the
+  limit, the person's own use, the percent and when it starts again. Dollar amounts are estimates.
+- For each **group** limit: the window, the kind, when it starts again and one state: `available` (below 80% of the
+  limit), `almost used` (80% or more) or `reached` (100% or more). The answer and the page do not show the group's limit,
+  use or percent: in a small group they would show what another person used.
+- No other person's name, email or use is in the answer. A Budget that the gateway does not enforce (`enforced: false`) is
+  shown as **Not enforced**, without the reason.
+- When the counter store cannot be read, `countsMissing` is true and the use is unknown: the answer omits `used`,
+  `percent` and `state`, and the page shows **Use is not known**, never 0. The same holds for a window in which an earlier
+  holder of the address used the counter, and for a counter key that could belong to another group or person (below).
+- No Budget applies to the person: `budgets` is empty and the card says so in one line.
+
+The counter keys are read by exact key (one `MGET`, no `SCAN`): the key of a person limit carries the session's address.
+The values are the same counters that the gateway checks, so they show what a refusal is based on; answers that are still
+running are charged after they end and are not in the count until then.
+
+**Calls of agents.** Calls of an agent that acts for a person (person mode) count as that person's own use, for person
+and group limits: the agent's key is made for its owner's address and groups. Calls of an agent that acts as itself
+(itself mode) count as its service account `<name>@svc.ambit.internal`, not as its owner. Agents have no budget count of
+their own.
+
+**Key safety (#1259).** A counter key joins its parts with `_`, and a group name may contain `_` and other characters that
+an email address also has. So one key string can belong to two parts: for example the whole-group key of a group
+`eng_spend_week_user_ops` is the same string as the key of a person named `ops` in group `eng`. The key format is
+unchanged, so a running count stays across the upgrade. Instead:
+
+- `GET /api/me/budget` trusts a key only when no other limit of any effective Budget can write the same string; otherwise
+  it reports that limit's use as unknown (never another person's count).
+- The admin Budgets page assigns every key to one group: the group with the longest name among the Budgets whose limits
+  can write it. In the example the group `eng_spend_week_user_ops` gets its own total, and group `eng` shows no person
+  `ops`.
+
 ## Service accounts
 
 A [service account](service-accounts.md) counts as one person of its group: the `user*` limits give it its own

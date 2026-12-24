@@ -384,6 +384,7 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 	}
 	if c.Budgets != nil {
 		c.Budgets.register(mux, admin)
+		mux.HandleFunc("GET /api/me/budget", read(c.myBudget))
 	}
 	if c.Dependencies != nil {
 		c.Dependencies.register(mux, admin)

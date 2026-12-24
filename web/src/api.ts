@@ -114,6 +114,14 @@ export type MyAccess = {
   groups: string[]; models: string[];
   servers: { server: string; allTools: boolean; tools: string[]; rules: string[] }[];
 };
+// A person's own budget (GET /api/me/budget). A person limit has limit, own used and percent (used and percent are absent
+// when unknown, never 0). A group limit has state only: never the group's limit, use or percent.
+export type MyBudgetLimit = {
+  per: "person" | "group"; window: "month" | "week" | "day" | "minute"; kind: "dollars" | "requests";
+  limit?: number; used?: number | null; percent?: number | null; state?: "available" | "almost used" | "reached"; resetsAt: string;
+};
+export type MyBudgetView = { group: string; enforced: boolean; limits: MyBudgetLimit[] };
+export type MyBudget = { budgets: MyBudgetView[]; countsMissing: boolean };
 
 // An error from the console API: Message is plain words for the person; Field names the form field it belongs to
 // (the server sets it for an input mistake), so a form can show it next to that field.
@@ -209,6 +217,7 @@ export const useRequests = (o?: Fresh) => useQuery({ queryKey: ["server-requests
 export type Approvers = { approvers: { email: string; role: "admin" | "approver" }[] };
 export const useApprovers = () => useQuery({ queryKey: ["approvers"], queryFn: () => getJSON<Approvers>("/api/server-requests/approvers") });
 export const useMyAccess = (o?: Fresh) => useQuery({ queryKey: ["my-access"], ...o, queryFn: () => getJSON<MyAccess>("/api/me/access") });
+export const useMyBudget = (o?: Fresh) => useQuery({ queryKey: ["my-budget"], ...o, queryFn: () => getJSON<MyBudget>("/api/me/budget") });
 export const useConfig = () => useQuery({ queryKey: ["config"], staleTime: 60_000, refetchInterval: 60_000, queryFn: () => getJSON<Config>("/api/config") });
 export const useChanges = (enabled: boolean) =>
   useQuery({ queryKey: ["changes"], enabled, queryFn: () => getJSON<PullRequest[]>("/api/changes") });

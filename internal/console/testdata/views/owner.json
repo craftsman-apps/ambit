@@ -348,6 +348,36 @@
     },
     "status": 200
   },
+  "/api/me/budget": {
+    "body": {
+      "budgets": [
+        {
+          "enforced": true,
+          "group": "eng",
+          "limits": [
+            {
+              "kind": "requests",
+              "per": "group",
+              "resetsAt": "2026-10-12T00:00:00Z",
+              "state": "available",
+              "window": "day"
+            },
+            {
+              "kind": "requests",
+              "limit": 10,
+              "per": "person",
+              "percent": 40,
+              "resetsAt": "2026-10-12T00:00:00Z",
+              "used": 4,
+              "window": "day"
+            }
+          ]
+        }
+      ],
+      "countsMissing": false
+    },
+    "status": 200
+  },
   "/api/models": {
     "body": [
       {

@@ -225,7 +225,7 @@ func jsonNames(t reflect.Type, prefix string, seen []reflect.Type) []string {
 func TestEveryFieldOfTheReducedAnswersIsListed(t *testing.T) {
 	var got []string
 	for _, v := range []any{CatalogModel{}, CatalogRule{}, CatalogServer{}, CatalogConfig{}, agentView{}, KeyView{}, ConnectionView{},
-		RequestView{}, MyAccess{}, TestResult{}, agentUse{}} {
+		RequestView{}, MyAccess{}, MyBudget{}, TestResult{}, agentUse{}} {
 		typ := reflect.TypeOf(v)
 		got = append(got, jsonNames(typ, typ.Name()+".", nil)...)
 	}
@@ -253,6 +253,7 @@ KeyView.agent KeyView.consoleTest KeyView.created KeyView.expires KeyView.expose
 ConnectionView.checkedAt ConnectionView.connectURL ConnectionView.connectedAt ConnectionView.displayName ConnectionView.error ConnectionView.name ConnectionView.revocable ConnectionView.servers ConnectionView.state
 RequestView.approvingBy RequestView.comment RequestView.connection RequestView.decidedAt RequestView.decidedBy RequestView.decision RequestView.displayName RequestView.image RequestView.name RequestView.note RequestView.pullRequest RequestView.reason RequestView.requestedAt RequestView.requestedBy RequestView.serverName RequestView.settings RequestView.settings.args RequestView.settings.env RequestView.settings.env.name RequestView.settings.env.secretKeyRef RequestView.settings.env.secretKeyRef.key RequestView.settings.env.secretKeyRef.name RequestView.settings.env.value RequestView.settings.mcpPort RequestView.settings.resultCompression RequestView.settings.resultCompression.minBytes RequestView.settings.resultCompression.mode RequestView.state RequestView.transport RequestView.url
 MyAccess.groups MyAccess.models MyAccess.servers MyAccess.servers.allTools MyAccess.servers.rules MyAccess.servers.server MyAccess.servers.tools
+MyBudget.budgets MyBudget.budgets.enforced MyBudget.budgets.group MyBudget.budgets.limits MyBudget.budgets.limits.kind MyBudget.budgets.limits.limit MyBudget.budgets.limits.per MyBudget.budgets.limits.percent MyBudget.budgets.limits.resetsAt MyBudget.budgets.limits.state MyBudget.budgets.limits.used MyBudget.budgets.limits.window MyBudget.countsMissing
 TestResult.keyId TestResult.kind TestResult.ms TestResult.outcome TestResult.text
 agentUse.calls agentUse.lastUsed agentUse.name agentUse.refused agentUse.tools agentUse.tools.calls agentUse.tools.server agentUse.tools.tool agentUse.toolsMore
 `

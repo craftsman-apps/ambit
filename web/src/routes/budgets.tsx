@@ -19,8 +19,8 @@ const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 tex
 // A Kubernetes name from a group name: "ML Research/EU" -> "ml-research-eu".
 const nameFor = (g: string) => g.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63) || "budget";
 
-// The used part of one limit: the meter, the percent and the amounts.
-function Used({ l, used, percent }: { l: BudgetLimit; used: number; percent: number }) {
+// The used part of one limit: the meter, the percent and the amounts. Shared with the person's own budget card.
+export function Used({ l, used, percent }: { l: Pick<BudgetLimit, "kind" | "limit">; used: number; percent: number }) {
   const tone = percent >= 100 ? "bg-bad" : percent >= 80 ? "bg-warn" : "bg-accent";
   const width = Math.min(100, percent);
   return (
@@ -35,7 +35,7 @@ function Used({ l, used, percent }: { l: BudgetLimit; used: number; percent: num
 }
 
 // A reset time also in the reader's own time.
-const yours = (t: string) => new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+export const yours = (t: string) => new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const SHOWN = 5; // the people who used most; the others open on request
 
 // What a Budget's limits need to be read with: why it is not enforced, and that the counts are not there.

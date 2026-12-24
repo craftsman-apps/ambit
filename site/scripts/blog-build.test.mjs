@@ -298,7 +298,8 @@ test('the sitemap has every published post and hides the Blog lists and /why, an
   assert.ok(llms.has('https://ambitproject.dev/docs/ai-gateway-stack'));
   assert.ok(llms.has('https://ambitproject.dev/why'));
   assert.ok(llms.has('https://ambitproject.dev/docs/attack-tests'), 'llms.txt misses the attack tests page');
-  assert.ok(llms.has('https://ambitproject.dev/proven/v0.9.0'), 'llms.txt misses the Proven report');
+  assert.ok(llmsText.includes('[Ambit Proven report](https://ambitproject.dev/proven):'), 'llms.txt misses the link to the newest Proven report');
+  assert.ok(![...llms].some((u) => u.includes('/proven/v')), 'llms.txt names the Proven report of one version');
   assert.ok(llms.has('https://ambitproject.dev/servers-tested'), 'llms.txt misses the servers-tested page');
 });
 

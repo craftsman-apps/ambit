@@ -1037,11 +1037,13 @@ def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", co
                        console_actions=None, console_records=None,
                        allow_duplicates="1", session_times=None, restarts=None, skipped=0, mcp_sessions=None,
                        per_path=3, mcp_completed=None, llm_completed=None, not_measured=None, claim_failed="",
-                       ok=None, clock=(0, 100), parts_missing=()):
+                       ok=None, clock=(0, 100), parts_missing=(), changed=("guard", "collector", "console"),
+                       templates_missing=()):
     """Build the raw files of one upgrade audit and run ap9_report.py upgrade-audit. Six requests by default
     (3 llm-key h16(1-3), 3 mcp-mask h16(4-6)), all matched and stored once, one masking record per successful MCP
     call. guard, collector and console restart (stop +2 s, ready +5 s) with calls before, during and after; the
-    console actions are (start_ms, end_ms, code), relative to the base time."""
+    console actions are (start_ms, end_ms, code), relative to the base time. changed: the parts whose pod template is
+    another one after the upgrade; templates_missing: (part, "before" or "after") without a template."""
     d = os.path.join(tmp, name)
     os.makedirs(d, exist_ok=True)
     llm = [h16(1 + i) for i in range(per_path)]
@@ -1125,12 +1127,20 @@ def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", co
             f.write(part_row(part, stop_ms, uid + "-old", "2026-12-23T09:00:00Z", ready=0, deleting=1))
             f.write(part_row(part, ready_ms - 500, uid + "-new", "2026-12-23T10:00:02Z", ready=0))
             f.write(part_row(part, ready_ms, uid + "-new", "2026-12-23T10:00:02Z", ready=0 if r.get("never_ready") else 1))
+    template_args = []
+    for when in ("before", "after"):
+        path = os.path.join(d, "templates-%s.tsv" % when)
+        with open(path, "w", encoding="utf-8") as f:
+            for part in ("gateway", "guard", "collector", "console", "clickhouse"):
+                if (part, when) not in templates_missing:
+                    f.write("%s\tDeployment/%s\t%s\n" % (part, part, "new" if when == "after" and part in changed else "old"))
+        template_args += ["--templates-" + when, path]
     sess_f = os.path.join(d, "mcp-sessions.tsv")
     with open(sess_f, "w", encoding="utf-8") as f:
         for ms in (mcp_sessions if mcp_sessions is not None else [base_ms - 2000]):
             f.write("%d\tok\n" % ms)
     part_args = ["--parts-before", before_f, "--parts-after", after_f, "--part-samples", samples_f,
-                 "--mcp-sessions", sess_f]
+                 "--mcp-sessions", sess_f, *template_args]
     gc = {h: ("call-" + h[-2:]) for h in mcp} if gateway_calls is None else gateway_calls
     gw_f = os.path.join(d, "gateway-calls.txt")
     with open(gw_f, "w", encoding="utf-8") as f:
@@ -1344,24 +1354,49 @@ def test_upgrade_audit(tmp):
     check(d["pass"] is False and "console" in d["reason"] and "during" in d["reason"], f"no attempt during: {d['reason']}")
     d, _, _ = upgrade_audit_case(tmp, "ua-console-no-after", console_actions=[(500, 600, 401), (3000, 3100, 503)])
     check(d["pass"] is False and "after" in d["reason"], f"no 401 after: {d['reason']}")
-    # Parts: guard, collector and console must restart; gateway and ClickHouse must be there and are named.
+    # Parts: a part whose pod template changed must restart; a part whose template did not change must not restart, and
+    # that counts as passed; a part whose template could not be read before and after is not measured.
+    every = ("gateway", "guard", "collector", "console", "clickhouse")
     d, _, _ = upgrade_audit_case(tmp, "ua-parts-ok")
-    check(d["pass"] is True and d["not_restarted"] == ["gateway", "clickhouse"],
+    check(d["pass"] is True and d["not_restarted"] == ["gateway", "clickhouse"]
+          and d["parts"]["gateway"]["pod_template_changed"] is False and d["parts"]["guard"]["pod_template_changed"] is True,
           f"parts that did not restart are named: {d['reason']} {d.get('not_restarted')}")
     for part in ("guard", "collector", "console"):
-        d, _, _ = upgrade_audit_case(tmp, "ua-norestart-" + part, restarts={part: False})
-        check(d["pass"] is False and f"not measured: part {part} did not restart" in d["reason"],
-              f"{part} without a restart fails: {d['reason']}")
+        d, _, _ = upgrade_audit_case(tmp, "ua-unchanged-" + part, restarts={part: False},
+                                     changed=tuple(p for p in ("guard", "collector", "console") if p != part))
+        check(d["pass"] is True and part in d["not_restarted"] and d["parts"][part]["measured"] is True
+              and d["parts"][part]["status"] == "not restarted: its pod template did not change",
+              f"{part} with an unchanged template and no restart passes: {d['reason']} {d['parts'][part].get('status')}")
+    for part in every:
+        d, _, _ = upgrade_audit_case(tmp, "ua-norestart-" + part, restarts={part: False},
+                                     changed=every if part in ("gateway", "clickhouse") else ("guard", "collector", "console"))
+        check(d["pass"] is False and d["parts"][part]["measured"] is False
+              and f"not measured: part {part} did not restart in this upgrade, although its pod template changed" in d["reason"],
+              f"{part} with a changed template and no restart fails: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-unchanged-restarted", changed=("guard", "console"))
+    check(d["pass"] is False and d["parts"]["collector"]["measured"] is False
+          and "not measured: part collector restarted, although its pod template did not change" in d["reason"],
+          f"a restart without a template change fails: {d['reason']}")
+    for part, when in (("collector", "before"), ("collector", "after"), ("gateway", "after"), ("console", "before")):
+        for restarted in (True, False):
+            d, _, _ = upgrade_audit_case(tmp, f"ua-notemplate-{part}-{when}-{restarted}", templates_missing=((part, when),),
+                                         restarts={} if restarted else {part: False})
+            check(d["pass"] is False and d["parts"][part]["pod_template_changed"] is None and d["parts"][part]["measured"] is False
+                  and f"not measured: part {part}: its pod template was not read before and after the upgrade" in d["reason"],
+                  f"{part} without a template {when} the upgrade fails (restart {restarted}): {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-notemplates", templates_missing=tuple((p, w) for p in every for w in ("before", "after")))
+    check(d["pass"] is False and d["reason"].count("its pod template was not read") == 5, f"no templates at all fails every part: {d['reason']}")
     for part in ("gateway", "clickhouse", "guard"):
         d, _, _ = upgrade_audit_case(tmp, "ua-missing-" + part, parts_missing=(part,))
         check(d["pass"] is False and f"part {part} was not found" in d["reason"], f"missing {part} fails: {d['reason']}")
     base = 1798020000000
-    d, _, _ = upgrade_audit_case(tmp, "ua-restart-gateway", restarts={"gateway": {"stop_ms": base + 2000, "ready_ms": base + 5000}})
+    changed = ("gateway", "guard", "collector", "console")
+    d, _, _ = upgrade_audit_case(tmp, "ua-restart-gateway", restarts={"gateway": {"stop_ms": base + 2000, "ready_ms": base + 5000}}, changed=changed)
     check(d["pass"] is True and d["not_restarted"] == ["clickhouse"]
           and d["parts"]["gateway"]["phases"]["llm-key"] == {"before": 1, "during": 1, "after": 1},
           f"restarted parts with load in all phases pass: {d['reason']} {d['parts']['gateway']}")
     d, _, _ = upgrade_audit_case(tmp, "ua-restart-missing-phase",
-                                 restarts={"gateway": {"stop_ms": base + 1000, "ready_ms": base + 9000}})
+                                 restarts={"gateway": {"stop_ms": base + 1000, "ready_ms": base + 9000}}, changed=changed)
     check(d["pass"] is False and d["parts"]["gateway"]["phases"]["llm-key"]["after"] == 0
           and "not measured" in d["reason"], f"a restarted part with no call after ready fails: {d['reason']}")
     d, _, _ = upgrade_audit_case(tmp, "ua-restart-skipped", skipped=1)
@@ -2048,8 +2083,47 @@ def test_cluster_guard(tmp):
           f"the node of the pod in this cluster: rc={p.returncode} calls={calls!r}")
 
 
+def test_upgrade_templates(tmp):
+    def workload(kind, name, labels, image="a:1", replicas=1, note="x"):
+        return {"kind": kind, "metadata": {"name": name, "annotations": {"note": note}},
+                "spec": {"replicas": replicas, "template": {"metadata": {"labels": labels},
+                                                            "spec": {"containers": [{"name": "c", "image": image}]}}}}
+
+    def lines(items, name="t"):
+        out = os.path.join(tmp, name + ".tsv")
+        p = subprocess.run([sys.executable, TOOL, "upgrade-templates", "--out", out], input=json.dumps({"items": items}),
+                           capture_output=True, text=True)
+        check(p.returncode == 0, f"upgrade-templates runs: {p.stderr}")
+        with open(out, encoding="utf-8") as f:
+            return [line.split("\t") for line in f.read().splitlines()]
+
+    parts = [workload("Deployment", "ambit", {"gateway.networking.k8s.io/gateway-name": "ambit"}),
+             workload("Deployment", "ambit-guard", {"app.kubernetes.io/name": "ambit-guard"}),
+             workload("Deployment", "ambit-otel-collector", {"app.kubernetes.io/name": "ambit-otel-collector"}),
+             workload("Deployment", "ambit-console", {"app.kubernetes.io/name": "ambit-console"}),
+             workload("StatefulSet", "ambit-clickhouse", {"app": "clickhouse"}),
+             workload("Deployment", "ambit-dex", {"app.kubernetes.io/name": "ambit-dex"})]
+    got = lines(parts)
+    check([(x[0], x[1]) for x in got] == [("clickhouse", "StatefulSet/ambit-clickhouse"), ("collector", "Deployment/ambit-otel-collector"),
+                                          ("console", "Deployment/ambit-console"), ("gateway", "Deployment/ambit"),
+                                          ("guard", "Deployment/ambit-guard")], f"one line per workload of a part: {got}")
+    base = {x[0]: x[2] for x in got}
+    outside = [workload("Deployment", "ambit-console", {"app.kubernetes.io/name": "ambit-console"}, replicas=3, note="y")]
+    check(lines(outside)[0][2] == base["console"], "a change outside the pod template does not change the hash")
+    image = [workload("Deployment", "ambit-console", {"app.kubernetes.io/name": "ambit-console"}, image="a:2")]
+    check(lines(image)[0][2] != base["console"], "another image changes the hash")
+    reordered = json.loads(json.dumps(outside[0], sort_keys=True))
+    reordered["spec"]["template"] = dict(reversed(list(reordered["spec"]["template"].items())))
+    check(lines([reordered])[0][2] == base["console"], "the order of the keys does not change the hash")
+    for bad in ("", "not json", "{}", '{"items": "x"}'):
+        out = os.path.join(tmp, "bad.tsv")
+        p = subprocess.run([sys.executable, TOOL, "upgrade-templates", "--out", out], input=bad, capture_output=True, text=True)
+        check(p.returncode != 0 and not os.path.exists(out), f"upgrade-templates fails and writes no file on {bad!r}: {p.returncode}")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
+        test_upgrade_templates(tmp)
         test_stop_rule(tmp)
         test_stress_writer(tmp)
         test_pods_aggregate(tmp)

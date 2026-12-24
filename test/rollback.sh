@@ -58,8 +58,8 @@
 # unanswered_without_record,duplicate_records,duplicate_hashes,allow_duplicates,duplicate_rule,duplicate_ok,count_confirmed,
 # lost_by_part,not_restarted,parts,mcp_sessions,lost_records_list,skipped_limit,audit_gap_records,audit_gap_ok,store_away_gap_records}.
 # parts records before/after pod UID and container start, stop/ready times and before/during/after calls for
-# gateway, guard, collector, console and clickhouse. guard, collector and console must restart; gateway and clickhouse
-# must be present and are listed in not_restarted when they stay. Guard matches per ambit.call_id (cut calls are listed
+# gateway, guard, collector, console and clickhouse. A part whose pod template changed must restart, and a part whose
+# template did not change must not (it passes and is listed in not_restarted); a template that was not read fails. Guard matches per ambit.call_id (cut calls are listed
 # as not verified). A console record belongs to the request whose time span contains it, after the clock difference
 # measured once against ClickHouse; only a 401 requires one. Each lost record lists part/path/time/restarted part; a failed upgrade still writes the
 # counts with measured=false. The upgrade audit runs the restart suite's
@@ -647,6 +647,7 @@ else
 fi
 rm -f "$RAW/upgrade-parts-before.tsv" "$RAW/upgrade-parts-after.tsv"
 upgrade_parts_snapshot "$RAW/upgrade-parts-before.tsv"
+upgrade_templates_snapshot "$RAW/upgrade-templates-before.tsv"
 upgrade_parts_watch_start
 
 # --- upgrade to the candidate with the CLI
@@ -669,6 +670,7 @@ if [[ "$up_rc" == 0 || "$up_rc" == 3 ]]; then
   UPGRADE_READY_EPOCH=$(ap9_epoch)
   UPGRADE_READY_AT=$(ap9_now)
   upgrade_parts_snapshot "$RAW/upgrade-parts-after.tsv"
+  upgrade_templates_snapshot "$RAW/upgrade-templates-after.tsv"
   upgrade_parts_watch_stop
   cat "$RAW/upgrade-parts-after.tsv" >> "$RAW/upgrade-parts-samples.tsv" || true
   run_phase_checks after_upgrade "$CHART_VERSION" "$CANDIDATE_IMAGE"
@@ -686,6 +688,7 @@ else
     record after_rollback "$c" skipped "not run: ambit upgrade exited $up_rc"
   done
   upgrade_parts_snapshot "$RAW/upgrade-parts-after.tsv"
+  upgrade_templates_snapshot "$RAW/upgrade-templates-after.tsv"
   upgrade_parts_watch_stop
   if upgrade_load_stop; then UPGRADE_LOAD_STOPPED=1; else UPGRADE_LOAD_STOPPED=0; fi
   UPGRADE_AUDIT_ENDED=$(ap9_now)

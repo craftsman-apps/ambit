@@ -79,7 +79,7 @@ The same holds for every other value that the old chart set and the new chart ch
 
 ### A pinned console image
 
-If your values set `console.image.tag` to a version other than the one you upgrade to, `ambit upgrade` names the tag and the new version before it asks `Upgrade? [y/N]`. Set `console.image.tag` to the new version in your values file and pass it with `-f` (with `--reuse-values` to keep the other stored values), or with Helm: `--reset-then-reuse-values --set console.image.tag=<version>`. With `--yes` or no terminal it prints the warning and goes on.
+If your values set `console.image.tag` to a version other than the one you upgrade to, `ambit upgrade` names the tag and the new version before it asks `Upgrade? [y/N]`. Set `console.image.tag` to the new version in your values file and pass it with `-f` (with `--reuse-values` to keep the other stored values), or with Helm: `--reset-then-reuse-values --set console.image.tag=<version>`. With `--yes` or no terminal it prints the warning and goes on. With `<new tag>@<old digest>` the digest decides which image runs.
 
 After the upgrade, `ambit upgrade` reads the containers of the Ambit Deployments and ends with a warning instead of a success when they do not run the new image, or when the images were not checked (the stored values could not be read, the Deployments could not be listed, or no container runs the console image repository). A mirror with the right tag, an image named by digest and a tag followed by a digest give no warning.
 
@@ -122,6 +122,18 @@ Without `--reuse-values`, `-f` replaces all values: your other settings would go
 the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard` runs. To turn it off again, put
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
+
+## To the release where approve and deny need the request UID (0.11.0)
+
+- **`POST /api/server-requests/{name}/approve` and `POST /api/server-requests/{name}/deny` need `uid` in the body.** Read the request first and send the `uid` that `GET /api/server-requests` gives for it, after you read it. A request without `uid` gets 400. A request whose `uid` is not the one of the request that now has this name gets 409. In both cases nothing is decided. A script that approves or denies must send `uid`.
+- **Load open console tabs again** after the upgrade. A page from before the upgrade does not send `uid`, so its Approve and Deny are refused.
+- **A model base URL with a user name or password** (`https://name:secret@host/v1`), in `baseURL` or in `additionalEndpoints`, is now refused when a model is added. An existing Model keeps working. The command below prints the namespace and the name of each such Model, not the address:
+
+```sh
+kubectl get models.ambitproject.dev -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{" "}{.spec.baseURL}{" "}{.spec.additionalEndpoints[*].baseURL}{"\n"}{end}' | grep -E '://[^/?# ]*@' | cut -d' ' -f1
+```
+
+  Change the address of each one to an address without them, and replace the password at the provider, because it was stored in the cluster (and in Git with GitOps).
 
 ## To 0.10.0: what to do, in order (0.10.0)
 

@@ -380,6 +380,47 @@ func TestServerRecoveryRequiresTheSameRequestUID(t *testing.T) {
 	})
 }
 
+// A Server that 0.10.0 made has no request UID annotation. It is this request's Server only when the request name, the
+// whole spec and the requester are the ones that this approval would write.
+func TestApprovalFindsItsServerFromBeforeTheUIDAnnotation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*v1.Server)
+		want   int
+	}{
+		{"the same request", func(*v1.Server) {}, http.StatusOK},
+		{"another spec", func(s *v1.Server) { s.Spec.Image = timeDigest }, http.StatusConflict},
+		{"another setting", func(s *v1.Server) { s.Spec.Args = []string{"--write"} }, http.StatusConflict},
+		{"another requester", func(s *v1.Server) { s.Annotations[requestedByKey] = "user02@example.com" }, http.StatusConflict},
+		{"added directly", func(s *v1.Server) { s.Annotations[addedByKey] = "user10@example.com" }, http.StatusConflict},
+		{"another request", func(s *v1.Server) { s.Annotations[requestKey] = "other-request" }, http.StatusConflict},
+		{"another UID", func(s *v1.Server) { s.Annotations[requestUIDKey] = "old-request-uid" }, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, c, a := serversFixture(t)
+			req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
+			srv := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "everything", Namespace: testNS, Annotations: map[string]string{
+				requestedByKey: "user01@example.com", approvedByKey: "user12@example.com", requestKey: req.Name}},
+				Spec: requestOf(t, c, req.Name).Spec.Server}
+			tc.change(srv)
+			if err := c.Create(t.Context(), srv); err != nil {
+				t.Fatal(err)
+			}
+			r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: req.UID})
+			if r.Code != tc.want {
+				t.Fatalf("approval: %d %s", r.Code, r.Body)
+			}
+			decision := ""
+			if tc.want == http.StatusOK {
+				decision = "Approved"
+			}
+			if got := requestOf(t, c, req.Name).Status.Decision; got != decision {
+				t.Fatalf("decision %q, want %q", got, decision)
+			}
+		})
+	}
+}
+
 // proposalListRepo refuses to open a pull request and lists other open pull requests, for lost-answer recovery tests.
 type proposalListRepo struct {
 	recordingRepo

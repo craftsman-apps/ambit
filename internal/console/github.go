@@ -534,9 +534,12 @@ func requestedBy(body string) string {
 	return ""
 }
 
-// requestUIDFromBody reads the "Request UID" line that an approval's pull request body carries.
+// requestUIDFromBody reads the "Request UID" line that an approval's pull request body carries, above its YAML block.
 func requestUIDFromBody(body string) string {
 	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "```") {
+			break // the manifest starts here, and its text is what the requester wrote
+		}
 		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "Request UID: "); ok && len(strings.Fields(v)) > 0 {
 			return strings.Fields(v)[0]
 		}

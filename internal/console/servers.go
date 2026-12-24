@@ -22,6 +22,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/apprecord"
 	"github.com/craftsman-apps/ambit/internal/controller"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -964,7 +965,9 @@ func (c *Catalog) claim(w http.ResponseWriter, r *http.Request, s Session, q *v1
 }
 
 // ownServer says whether the Server srv exists, and whether it was made for request q: same request name and same
-// request UID. A Server without the UID annotation is another one. A lookup that fails is an error: nothing is known.
+// request UID. A Server without the UID annotation was made by 0.10.0 or older: it is q's only when also its whole spec
+// and the annotations that name the requester are the ones of srv, which this approval would write.
+// A lookup that fails is an error: nothing is known.
 // Not the request's context: a client that left must not decide the question by leaving.
 func (c *Catalog) ownServer(ctx context.Context, srv *v1.Server, q *v1.ServerRequest) (found, ours bool, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -976,8 +979,15 @@ func (c *Catalog) ownServer(ctx context.Context, srv *v1.Server, q *v1.ServerReq
 		}
 		return false, false, err
 	}
-	uid := existing.Annotations[requestUIDKey]
-	return true, existing.Annotations[requestKey] == q.Name && uid != "" && uid == string(q.UID), nil
+	if existing.Annotations[requestKey] != q.Name {
+		return true, false, nil
+	}
+	if uid, ok := existing.Annotations[requestUIDKey]; ok {
+		return true, uid == string(q.UID), nil
+	}
+	return true, equality.Semantic.DeepEqual(existing.Spec, srv.Spec) &&
+		existing.Annotations[requestedByKey] == srv.Annotations[requestedByKey] &&
+		existing.Annotations[addedByKey] == srv.Annotations[addedByKey], nil
 }
 
 // findProposal looks for the open pull request that adds the Server name for request UID, for an approval whose answer

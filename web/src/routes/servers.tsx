@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { PersonLink } from "@/components/person-link";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -33,6 +33,8 @@ export function ServersPage() {
   const servers = useServers();
   const requests = useRequests();
   const [queueOpen, setQueueOpen] = useState(false);
+  // Each request as a card of this page first showed it. Kept here because a card goes away (the quick look takes its column).
+  const seen = useRef(new Map<string, RequestView>()).current;
   const tablet = useLayout() === "tablet";
   const waiting = (requests.data ?? []).filter((q) => !q.decision && !q.state);
   const decided = (requests.data ?? []).filter((q) => q.decision || q.state);
@@ -55,7 +57,7 @@ export function ServersPage() {
             <h2 className="mb-2 text-h2 font-semibold">{queueTitle} {(canDecide || waiting.length > 0) && <span className="font-mono text-muted">{waiting.length}</span>}</h2>
             {waiting.length === 0 && <p className="text-muted">{canDecide ? "Nothing is waiting." : "You have no request that waits."}</p>}
             <div className="space-y-3">
-              {waiting.map((q) => <PendingCard key={q.name} q={q} me={me.data?.email ?? ""} canDecide={canDecide} />)}
+              {waiting.map((q) => <PendingCard key={q.name} q={q} seen={seen} me={me.data?.email ?? ""} canDecide={canDecide} />)}
             </div>
           </div>}>
         <section className="min-w-0 space-y-6 p-5">
@@ -137,7 +139,14 @@ function ServerRow({ s, ql, admin }: { s: ServerView; ql: ReturnType<typeof useQ
   );
 }
 
-function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDecide: boolean }) {
+function PendingCard({ q: latest, seen, me, canDecide }: { q: RequestView; seen: Map<string, RequestView>; me: string; canDecide: boolean }) {
+  // The list is read again while the page is open, and a request can be replaced under the same name. The card keeps
+  // showing the one that the person read, and decides nothing, until they ask for the new one (#1247).
+  const [first, setFirst] = useState(() => seen.get(latest.name) ?? latest);
+  useEffect(() => { seen.set(first.name, first); }, [seen, first]);
+  const replaced = latest.uid !== first.uid;
+  const q = replaced ? { ...first, approvingBy: "" } : latest;
+  const card = useRef<HTMLDivElement>(null);
   const qc = useQueryClient();
   const app = useConnections().data?.find((c) => c.name === q.connection)?.displayName ?? q.connection;
   const [comment, setComment] = useState("");
@@ -146,8 +155,9 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
     onSuccess: () => qc.invalidateQueries(),
   });
   const own = q.requestedBy === me;
+  const showNew = () => { setFirst(latest); setComment(""); decide.reset(); card.current?.focus(); };
   return (
-    <div className="rounded-md border border-line bg-surface p-3" data-testid={`request-${q.serverName}`}>
+    <div ref={card} tabIndex={-1} className="rounded-md border border-line bg-surface p-3" data-testid={`request-${q.serverName}`}>
       <p className="font-medium [overflow-wrap:anywhere]">{showHidden(q.displayName || q.serverName)}</p>
       <p className="text-small text-muted [overflow-wrap:anywhere]">{q.displayName && <><span className="font-mono">{q.serverName}</span> · </>}asked by <PersonLink email={q.requestedBy} /> · {q.transport}</p>
       <p className="mt-1 break-all font-mono text-small">{showHidden(q.url || q.image)}</p>
@@ -156,13 +166,19 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
       {q.reason && <p className="mt-2">“{showHidden(q.reason)}”</p>}
       {q.note && <p className="mt-2 text-small text-warn">Earlier approval: {showHidden(q.note)}.</p>}
       {q.approvingBy && <p role="status" className="mt-2 text-small text-warn" data-testid={`approving-${q.serverName}`}>Being approved by {q.approvingBy} now. The decision comes in a moment.</p>}
+      {replaced && (
+        <div className="mt-3 space-y-2">
+          <p role="alert" className="text-small text-warn">This request was replaced after you opened the page. Show the new request, read it and decide again.</p>
+          <Button variant="outline" className="w-auto" onClick={showNew}>Show the new request</Button>
+        </div>
+      )}
       {canDecide && !own && (
         <div className="mt-3 space-y-2">
           <input id={`comment-${q.name}`} aria-label="Comment for the requester" className={field} value={comment}
             onChange={(e) => setComment(e.target.value)} placeholder="Comment (optional)" />
           <div className="flex flex-wrap gap-2">
-            <Button className="w-auto" disabled={decide.isPending || !!q.approvingBy} onClick={() => decide.mutate("approve")}>Approve {q.serverName}</Button>
-            <Button variant="outline" className="w-auto" disabled={decide.isPending || !!q.approvingBy} onClick={() => decide.mutate("deny")}>Deny</Button>
+            <Button className="w-auto" disabled={replaced || decide.isPending || !!q.approvingBy} onClick={() => decide.mutate("approve")}>Approve {q.serverName}</Button>
+            <Button variant="outline" className="w-auto" disabled={replaced || decide.isPending || !!q.approvingBy} onClick={() => decide.mutate("deny")}>Deny</Button>
           </div>
           <p className="text-small text-muted">{q.url ? "Approving lets the gateway reach this URL." : "Approving starts exactly this image digest."} Access still needs a rule.</p>
         </div>
@@ -170,7 +186,7 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
       {own && (
         <div className="mt-2 space-y-2">
           <p className="text-small text-muted">You asked for this, so another approver decides.</p>
-          <WithdrawButton name={q.name} serverName={q.serverName} busy={!!q.approvingBy} />
+          <WithdrawButton name={q.name} serverName={q.serverName} busy={replaced || !!q.approvingBy} />
         </div>
       )}
       {decide.isError && <p className="mt-2 text-bad">{decide.error.message}</p>}

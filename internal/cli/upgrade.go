@@ -101,6 +101,7 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.10.0", "To the release where usage and crash reports to makers are off (0.10.0)"},
 	{"0.10.0", "To the release that asks servers in MCP 2025-11-25 (0.10.0)"},
 	{"0.10.0", "To the release where the guard uses the newest tool list (0.10.0)"},
+	{"0.11.0", "To the release where approve and deny need the request UID (0.11.0)"},
 }
 
 type upgradeFlags struct {
@@ -428,14 +429,16 @@ func imageTagVersion(v string) string {
 }
 
 // warnPinnedConsoleImage says, before the question, that console.image.tag in the values that the upgrade applies is not
-// the version of the new chart: the Ambit pods would keep that image (#1293). A mirror with the right tag and a tag
-// followed by a digest give no warning.
+// the version of the new chart: the Ambit pods would keep that image (#1293). A mirror with the right tag, a tag
+// followed by a digest and an image named by digest (repository "...@sha256", tag the hex digits) give no warning.
 func warnPinnedConsoleImage(p *out.Printer, vals map[string]any, charts local.Charts) {
 	if charts.Version == "dev" || charts.Dir != "" {
 		return
 	}
 	tag, _ := lookup(vals, "console.image.tag").(string)
-	if tag == "" || imageTagVersion(tag) == charts.Version {
+	// The chart writes repository:tag, so with "@" in the repository the tag is the digest, not a version.
+	repo, _ := lookup(vals, "console.image.repository").(string)
+	if tag == "" || imageTagVersion(tag) == charts.Version || strings.Contains(repo, "@") {
 		return
 	}
 	p.Line("%s console.image.tag is %s, but this upgrade installs %s: the Ambit pods keep the %s image.", p.Mark("warn"), tag, charts.Version, tag)
@@ -478,7 +481,7 @@ func consoleImageCheck(ctx context.Context, c *kube.Clients, ns string, all map[
 	}
 	repo := "ghcr.io/craftsman-apps/ambit-console"
 	if r, ok := lookup(all, "console.image.repository").(string); ok && r != "" {
-		repo = r
+		repo, _, _ = strings.Cut(r, "@") // "repo@sha256" with the digest as the tag is repo
 	}
 	deps, err := c.Kube.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {

@@ -81,7 +81,8 @@ func TestUpgradeConsoleImageWarningsAllowRightTagAndDigest(t *testing.T) {
 		name, repo, tag, image string
 	}{
 		{"mirror with the right tag", "mirror.example/ambit-console", "0.5.0", "mirror.example/ambit-console:0.5.0"},
-		{"image named by digest", "ghcr.io/craftsman-apps/ambit-console", "", "ghcr.io/craftsman-apps/ambit-console@" + digest},
+		// The chart always writes repository:tag, so this is how an image is named only by its digest.
+		{"image named by digest", "ghcr.io/craftsman-apps/ambit-console@sha256", strings.TrimPrefix(digest, "sha256:"), "ghcr.io/craftsman-apps/ambit-console@" + digest},
 		{"tag and digest", "ghcr.io/craftsman-apps/ambit-console", "0.5.0@" + digest, "ghcr.io/craftsman-apps/ambit-console:0.5.0@" + digest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,6 +103,19 @@ func TestUpgradeConsoleImageWarningsAllowRightTagAndDigest(t *testing.T) {
 				t.Fatalf("exit %d\n%s", code, s)
 			}
 		})
+	}
+}
+
+// A local try has no production checklist; the last line still says that the Deployments run another image.
+func TestUpgradeOnALocalInstallEndsWithTheImageWarning(t *testing.T) {
+	r := newInstallRig(t)
+	r.helm.list = installed("0.4.0", "deployed", time.Now().Add(-time.Hour))
+	r.helm.values = map[string]map[string]any{"ambit/all": {"console": map[string]any{"url": "http://console.localtest.me:8080"}}}
+	setConsoleImage(t, r, "ghcr.io/craftsman-apps/ambit-console:0.4.0")
+	code, s := r.run("upgrade", "--yes")
+	if code != 0 || !strings.Contains(s, "Production checklist: skipped") || !strings.Contains(s, "! Ambit 0.5.0 is upgraded") ||
+		!strings.Contains(s, "but the Ambit Deployments do not run the image of 0.5.0") || strings.Contains(s, "✓ Ambit 0.5.0 is upgraded") {
+		t.Fatalf("exit %d\n%s", code, s)
 	}
 }
 

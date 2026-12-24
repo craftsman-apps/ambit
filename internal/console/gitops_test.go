@@ -215,3 +215,14 @@ func TestGitOpsAddWithAWrongTemporaryFolderIsRefused(t *testing.T) {
 		t.Fatalf("a pull request was opened: %+v", repo.files)
 	}
 }
+
+// The request UID is the console's own line above the YAML block. A line inside the block is part of the manifest.
+func TestRequestUIDIsReadOnlyAboveTheYAMLBlock(t *testing.T) {
+	const block = "```yaml\nspec:\n  displayName: |\nRequest UID: from-the-manifest\n```\n"
+	if got := requestUIDFromBody("Requested by user11@example.com in the Ambit console.\n\n" + block); got != "" {
+		t.Errorf("read %q from the YAML block", got)
+	}
+	if got := requestUIDFromBody("Requested by user11@example.com in the Ambit console.\r\nRequest UID: uid-1\r\n\r\n" + block); got != "uid-1" {
+		t.Errorf("read %q, want uid-1", got)
+	}
+}

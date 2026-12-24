@@ -17,7 +17,7 @@ export const ABOUT_PROVEN = /Ambit Proven|release run|release-proof|public repor
 const sentences = (text) => text.split(/(?<=[.!?])\s+|\n/);
 export const hits = (text) => sentences(text).filter((t) => ABOUT_PROVEN.test(t) && CADENCE.test(t));
 
-const PAGES = ['index', 'agent-control', 'access', 'audit-trail', 'sign-in', 'stack', 'compare', 'security', 'glossary', 'proven', 'faq'];
+const PAGES = ['index', 'agent-control', 'access', 'audit-trail', 'sign-in', 'stack', 'compare', 'security', 'servers-tested', 'glossary', 'proven', 'faq'];
 const buildDir = join(fileURLToPath(new URL('..', import.meta.url)), 'build');
 const built = existsSync(join(buildDir, 'index.html'));
 

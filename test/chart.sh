@@ -214,8 +214,7 @@ q="(request.pathAndQuery.contains(\"?\") ? request.pathAndQuery.split(\"?\", 2)[
 names_expr=q+".matches(\"^([^%]|%[0-9A-Fa-f]{2})*$\") && "+q+".split(\"&\").all(p, p == \"\" || (url.decode(p.split(\"=\", 2)[0]).replace(\"+\", \" \") in "+names+"))"
 seg="request.path.split(\"/\")[3]"
 login=("request.path.split(\"/\").size() == 5 && request.path.split(\"/\")[0] == \"\" && request.path.split(\"/\")[1] == \"dex\" && request.path.split(\"/\")[2] == \"auth\" && request.path.split(\"/\")[4] == \"login\" && "+seg+" != \"\" && "+seg+".matches(\"^([^%]|%[0-9A-Fa-f]{2})+$\") && !(coalesce(url.decode("+seg+"), \".\") in [\".\", \"..\"]) && !coalesce(url.decode("+seg+"), \"/\").contains(\"/\")")
-body_expr="request.method != \"POST\" || !("+login+") || (string(request.body).matches(\"^([^%]|%[0-9A-Fa-f]{2})*$\") && string(request.body).split(\"&\").all(p, p == \"\" || (url.decode(p.split(\"=\", 2)[0]).replace(\"+\", \" \") in "+names+")))"
-notlogin="request.method == \"POST\" && !("+login+")"
+body_expr="request.method != \"POST\" || (("+login+") && size(request.body) <= 8192 && string(request.body).matches(\"^([^%]|%[0-9A-Fa-f]{2})*$\") && string(request.body).split(\"&\").all(p, p == \"\" || (url.decode(p.split(\"=\", 2)[0]).replace(\"+\", \" \") in "+names+")))"
 limit="size(request.pathAndQuery) <= 2048"
 r=one("HTTPRoute","ambit-console")["spec"]
 rules=r["rules"]
@@ -246,7 +245,8 @@ pols={d["metadata"]["name"]:d["spec"] for d in docs if d["kind"]=="AgentgatewayP
 assert "ambit-dex-refused" not in pols
 authp=pols["ambit-dex-auth-request"]
 assert authp["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-console","sectionName":"dex-auth"}], authp["targetRefs"]
-assert authp["traffic"]=={"authorization":{"action":"Require","policy":{"matchExpressions":[limit,names_expr,body_expr]}},"directResponse":{"conditional":[{"condition":notlogin,"policy":{"status":404}}]}}, authp["traffic"]
+assert authp["traffic"]=={"authorization":{"action":"Require","policy":{"matchExpressions":[limit,names_expr,body_expr]}}}, authp["traffic"]
+assert "directResponse" not in authp["traffic"] and "size(request.body) <= 8192" in body_expr, authp["traffic"]
 lenp=pols["ambit-dex-address-limit"]
 assert lenp["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-console","sectionName":x} for x in ("dex-pages","dex-assets")], lenp["targetRefs"]
 assert lenp["traffic"]=={"authorization":{"action":"Require","policy":{"matchExpressions":[limit]}}}, lenp["traffic"]

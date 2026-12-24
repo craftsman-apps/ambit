@@ -38,8 +38,8 @@ spec:
       matches:
         - { method: GET, path: { type: PathPrefix, value: /dex/auth } }
         - { method: HEAD, path: { type: PathPrefix, value: /dex/auth } }
-        # POST is passed on this prefix; the policy ambit-dex-auth-request refuses it unless the path is
-        # /dex/auth/<one decoded segment>/login (a 404 from the Gateway).
+        # POST is passed on this prefix; the policy ambit-dex-auth-request refuses it with 403 unless the path is
+        # /dex/auth/<one decoded segment>/login and the form body is within its limit.
         - { method: POST, path: { type: PathPrefix, value: /dex/auth } }
       filters:
         - type: RequestHeaderModifier
@@ -92,10 +92,10 @@ spec:
 {{- $dexParamList := $dexParams | toJson }}
 {{- /* The password form path: /dex/auth/<one decoded segment>/login. The path is read without its query. A percent-encoded
 segment is decoded (url.decode); a segment that is not valid UTF-8, is empty, is "." or "..", or decodes to more than one
-segment (a slash) does not match. Such a POST is answered 404 by the directResponse below and not sent to Dex. */}}
+segment (a slash) does not match. Every POST that does not match this path, or whose form body is over 8192 bytes or has
+a name that is not in the list, is refused by the authorization rule below with 403 from the Gateway and not sent to Dex. */}}
 {{- $dexLoginSegment := `request.path.split("/")[3]` }}
 {{- $dexLoginPath := printf `request.path.split("/").size() == 5 && request.path.split("/")[0] == "" && request.path.split("/")[1] == "dex" && request.path.split("/")[2] == "auth" && request.path.split("/")[4] == "login" && %s != "" && %s.matches("^([^%%]|%%[0-9A-Fa-f]{2})+$") && !(coalesce(url.decode(%s), ".") in [".", ".."]) && !coalesce(url.decode(%s), "/").contains("/")` $dexLoginSegment $dexLoginSegment $dexLoginSegment $dexLoginSegment }}
-{{- $dexNotLoginPost := printf `request.method == "POST" && !(%s)` $dexLoginPath }}
 # The parameter names of /dex/auth and below: the authorization request Ambit's console sends (client_id, response_type,
 # redirect_uri, scope, state, nonce, code_challenge, code_challenge_method, connector_id, max_age, prompt), the password
 # form (login, password, remember_me) and what Dex adds between its own pages (back, req, hmac, and state/back on the
@@ -114,11 +114,7 @@ spec:
         matchExpressions:
           - 'size(request.pathAndQuery) <= 2048'
           - {{ printf `(request.pathAndQuery.contains("?") ? request.pathAndQuery.split("?", 2)[1] : "").matches("^([^%%]|%%[0-9A-Fa-f]{2})*$") && (request.pathAndQuery.contains("?") ? request.pathAndQuery.split("?", 2)[1] : "").split("&").all(p, p == "" || (url.decode(p.split("=", 2)[0]).replace("+", " ") in %s))` $dexParamList | quote }}
-          - {{ printf `request.method != "POST" || !(%s) || (string(request.body).matches("^([^%%]|%%[0-9A-Fa-f]{2})*$") && string(request.body).split("&").all(p, p == "" || (url.decode(p.split("=", 2)[0]).replace("+", " ") in %s)))` $dexLoginPath $dexParamList | quote }}
-    directResponse:
-      conditional:
-        - condition: {{ $dexNotLoginPost | quote }}
-          policy: { status: 404 }
+          - {{ printf `request.method != "POST" || ((%s) && size(request.body) <= 8192 && string(request.body).matches("^([^%%]|%%[0-9A-Fa-f]{2})*$") && string(request.body).split("&").all(p, p == "" || (url.decode(p.split("=", 2)[0]).replace("+", " ") in %s)))` $dexLoginPath $dexParamList | quote }}
 ---
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy

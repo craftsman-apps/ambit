@@ -78,6 +78,11 @@ for p in /dex/userinfo /dex/token/introspect /dex/device /dex/device/code /dex/d
     body=(); [[ "$m" == POST ]] && body=(-d 'token=x')
     c=$(dexcode -X "$m" -H 'Authorization: Bearer x' ${body[@]+"${body[@]}"} "$p")
     grep -qi '^www-authenticate:' "$W/dexh" && fail "ghsa-8fhp $m $p answered like Dex (WWW-Authenticate): $(head -c 200 "$W/dexh")"
+    if [[ "$m" == POST && "$p" == /dex/auth/* ]]; then
+      # A POST under /dex/auth that is not the password form path is refused with 403 by the Gateway policy.
+      [[ "$c" == 403 ]] || fail "ghsa-8fhp $m $p on the console address answered HTTP $c, want 403: $(head -c 200 "$W/dex")"
+      continue
+    fi
     if [[ "$c" == 307 ]]; then
       # Go's mux normalizes a path with a dot segment or a double slash with a redirect to a clean path under /dex/ before
       # its 404; assert the initial status, that where it points is still under /dex/, and that it answers 404 there.
@@ -109,7 +114,7 @@ done
 out=$(kubectl -n "$NS" logs "$DEX_PROBE" 2>/dev/null || true)
 kubectl -n "$NS" delete pod "$DEX_PROBE" --ignore-not-found --wait=false >/dev/null 2>&1 || true
 [[ "$out" == "R:000 28" ]] || fail "ghsa-8fhp a pod without labels did not time out at Dex's web port 5556: '$out'"
-pass "ghsa-8fhp the console address answers 404 for every Dex path not on the allow-list and for their spellings (a path-normalizing 307 leads to a 404 under /dex/; none answers like Dex); a Range header is removed (200 with the whole file, never 206); a pod without labels times out at port 5556"
+pass "ghsa-8fhp the console address answers 404 for every Dex path not on the allow-list and for their spellings (a POST under /dex/auth is refused 403 by the Gateway; a path-normalizing 307 leads to a 404 under /dex/; none answers like Dex); a Range header is removed (200 with the whole file, never 206); a pod without labels times out at port 5556"
 
 # ghsa-46c8 · a service account with ConfigMap write access cannot write ambit-access-log-base; for the write the admin is
 # allowed, the controller copies only the keys it owns into the policy (no export address, attributes, filter or tracing block).

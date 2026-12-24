@@ -89,6 +89,8 @@ kind is decided by the tag number, so the number is a release decision.
    runs the rollback to the previous release and then the breaking-point suite, for the candidate and for the previous release
    on the same machine. Each of the three jobs uploads its results and then fails when a suite of it failed. Find the cause of a
    failed suite before you use "Re-run failed jobs"; without a finding, re-run only for a problem of the GitHub machine.
+   A run in which the first macOS try got no runner ends as failed also when the second try passed, and the `release`
+   workflow takes successful runs only: use "Re-run failed jobs" then too.
    `-f measure_only=true` runs only these three jobs, under the name "release-proof measure-only <commit>", which the release workflow never accepts. In parallel it calls `ci.yml` on the commit for the attack tests
    (skipped, with a notice, while their files are not in the commit); its `attack-join` job writes and uploads the attack
    report even after failed or incomplete jobs and fails on any failed check or on any `not_run` check without the owner's

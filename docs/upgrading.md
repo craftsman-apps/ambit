@@ -127,13 +127,17 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
 - **`POST /api/server-requests/{name}/approve` and `POST /api/server-requests/{name}/deny` need `uid` in the body.** Read the request first and send the `uid` that `GET /api/server-requests` gives for it, after you read it. A request without `uid` gets 400. A request whose `uid` is not the one of the request that now has this name gets 409. In both cases nothing is decided. A script that approves or denies must send `uid`.
 - **Load open console tabs again** after the upgrade. A page from before the upgrade does not send `uid`, so its Approve and Deny are refused.
-- **A model base URL with a user name or password** (`https://name:secret@host/v1`), is now refused when a model is added in the console. A Model from kubectl or Git is not refused. The page of a Model with such an address, also in `additionalEndpoints`, says what to change, and the Model keeps working. The command below prints the namespace and the name of each such Model, not the address:
+- **A model base URL with a user name or password** (`https://name:secret@host/v1`) is now refused when a model is added in the console. A Model from kubectl or Git is not refused. The page of a Model with such an address, also in `additionalEndpoints`, says what to change, and the Model keeps working. The command below prints the namespace and the name of each such Model, not the address:
 
 ```sh
 kubectl get models.ambitproject.dev -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{" "}{.spec.baseURL}{" "}{.spec.additionalEndpoints[*].baseURL}{"\n"}{end}' | grep -E '://[^/?# ]*@' | cut -d' ' -f1
 ```
 
   Change the address of each one to an address without them, and replace the password at the provider, because it was stored in the cluster (and in Git with GitOps).
+
+## To the release where the Gateway passes to Dex only what the sign-in uses (0.11.0)
+
+- **The Gateway passes to Dex only the methods and parameters that Ambit's sign-in uses.** Nothing to do for the console, the CLI and the sign-in through your identity provider: the local account and every configured connector sign in as before. If your own client signs in through Ambit's Dex and sends a method or a parameter that Ambit's sign-in does not use, an address longer than the limit (2048 bytes on `/dex/auth` and the other Dex paths, 8192 bytes on `/dex/callback`), or a password-form body longer than 8192 bytes, the Gateway refuses the request before it reaches Dex: `403` for a parameter name that is not in the list, a name that cannot be decoded, the address length, a password-form body over 8192 bytes, or a POST under `/dex/auth` that is not the password form path; `404` for a method or path that is not passed to Dex. To see a refusal, look at the answer: it is the Gateway's own `403` or `404`, and the Gateway pod log (`kubectl -n <namespace> logs -l gateway.networking.k8s.io/gateway-name=ambit`) has the line for the request with that status; Dex's log (`kubectl -n <namespace> logs deploy/ambit-dex`) has no entry for it. The methods, paths and parameter names are in [What of Dex is reachable](install.md#what-of-dex-is-reachable).
 
 ## To 0.10.0: what to do, in order (0.10.0)
 

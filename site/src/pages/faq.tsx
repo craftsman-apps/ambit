@@ -2,16 +2,19 @@ import type {ReactNode} from 'react';
 import Head from '@docusaurus/Head';
 import Layout from '@theme/Layout';
 import Answer from '../components/Answer';
-import {GROUPS, faqJsonLd} from '../data/faq';
+import {faqGroups, faqJsonLd} from '../data/faq';
+import {useProven} from '../components/site/blocks';
 
 const SITE = 'https://ambitproject.dev';
 const DESCRIPTION = 'Questions and answers about Ambit, an open-source MCP gateway and LLM gateway for Kubernetes: security, install, how it compares, and what is experimental.';
 
 export default function Faq(): ReactNode {
+  const p = useProven();
+  const groups = faqGroups(p);
   return (
     <Layout title="FAQ about the Ambit MCP gateway" description={DESCRIPTION}>
       <Head>
-        <script type="application/ld+json">{JSON.stringify(faqJsonLd(SITE))}</script>
+        <script type="application/ld+json">{JSON.stringify(faqJsonLd(SITE, p))}</script>
       </Head>
       <main className="container margin-vert--lg">
         <div className="row">
@@ -19,7 +22,7 @@ export default function Faq(): ReactNode {
             <article className="markdown">
               <h1>Questions people ask about Ambit</h1>
               <p>Short answers. Ambit is alpha software, and each answer says what is experimental or measured on a test cluster. The <a href="/docs">documentation</a> has the detail.</p>
-              {GROUPS.map((g) => (
+              {groups.map((g) => (
                 <section key={g.id}>
                   <h2 id={g.id}>{g.title}</h2>
                   {g.items.map((i) => (

@@ -63,7 +63,7 @@ export default function Stack(): ReactNode {
                         <div className="part"><span className="nm"><a href="https://github.com/envoyproxy/ratelimit">envoyproxy/ratelimit</a><span className="v">{stack.ratelimit}</span><span className="lic">Apache-2.0</span></span><span className="role">Counts requests for every gateway replica</span></div>
                         <div className="part"><span className="nm"><a href="https://github.com/valkey-io/valkey">Valkey</a><span className="v">{stack.valkey}</span><span className="lic">BSD-3-Clause</span></span><span className="role">Keeps the counters</span></div>
                       </div>
-                      <div className="ad" role="cell">Daily budgets per group and per person, in requests or estimated dollars, and requests per minute. Shared by every replica.</div>
+                      <div className="ad" role="cell">Budgets per group and per person, in requests per day or minute, or estimated dollars per day, week or month. Shared by every replica.</div>
                     </div>
                     <div className="jn" aria-hidden="true"><span>refusal → audit</span></div>
         

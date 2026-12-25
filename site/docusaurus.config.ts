@@ -85,8 +85,8 @@ const config: Config = {
       theme: {customCss: './src/css/custom.css'},
       // The search page, the paged and archive lists of releases and the Blog, and /why are not pages to find in a search
       // engine: /why is an alias whose canonical link points to the post. /proven is the Ambit Proven overview, a page of its own.
-      // No lastmod: Vercel builds from a shallow clone, so git dates would be wrong, and a wrong lastmod is ignored by Google.
-      sitemap: {changefreq: 'weekly', ignorePatterns: ['/search', '/releases/page/**', '/releases/archive', '/blog/page/**', '/blog/tags/**', '/blog/tags', '/blog/archive', '/blog/authors/**', '/why']},
+      // The lastmod date of each page comes from git history; site.yml checks out the full history (fetch-depth: 0) for it.
+      sitemap: {changefreq: 'weekly', lastmod: 'date', ignorePatterns: ['/search', '/releases/page/**', '/releases/archive', '/blog/page/**', '/blog/tags/**', '/blog/tags', '/blog/archive', '/blog/authors/**', '/why']},
     } satisfies Preset.Options,
   ]],
   plugins: [

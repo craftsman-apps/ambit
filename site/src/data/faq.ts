@@ -49,7 +49,7 @@ export function faqGroups(p: ProvenLatency): Group[] {
     {id: 'vs-obot', q: 'How is Ambit different from Obot?', a: [
       'Both are open source and self-hosted, with an MCP gateway, an LLM gateway, SCIM (Okta, Entra and OneLogin for Obot) and an audit log. Obot is broader: hosted MCP servers, a catalog of 200+ servers and a hosted option. Its Community edition is free for up to 100 users; Cloud and Enterprise are paid. Ambit adds a stop for each agent that is confirmed on every gateway, an offboarding export that counts recorded calls attributed to the person from five seconds after offboarding (audit is on by default), and has no paid edition. Source: [obot.ai](https://obot.ai/), [pricing](https://obot.ai/pricing/), read 2026-12-17.']},
     {id: 'versions', q: 'Which version of each part is in a release?', a: [
-      `Each release pins every part: the chart names the agentgateway and ToolHive versions, and every other image is pinned by digest. The stack page lists the version of each part pinned in the charts of this build; the [Ambit Proven report of ${p.version}](${reportPath(p.version)}#versions) lists each part in the release next to the newest upstream version.`]},
+      `Each release pins every part: the chart names the agentgateway and ToolHive versions, and every other image is pinned by digest. The stack page lists the version of each part pinned in the charts of this build; the [Ambit Proven report of ${p.version}](${reportPath(p.version)}) lists each part in the release next to the newest upstream version.`]},
     {id: 'aembit', q: 'Is Ambit the same as Aembit?', a: [
       'No. Aembit is a separate commercial company for workload and AI agent identity. Ambit is an open-source project at ambitproject.dev.']},
   ]},

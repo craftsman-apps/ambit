@@ -199,4 +199,52 @@ assert s["pass"] is True and s["suites"]["attack"]["status"] == "pass" and "owne
 PY
 echo "ok   a not_run case and item are accepted only with the owner-approved written reason, and failures are still refused"
 
+# the pair of load limits: both versions with the processor, or "not measured" and why; never a check
+load() { # file cpu passed failed
+  printf '{"pass":true,"machine":{"cpu_model":"%s"},"paths":{"llm-key":{"breaking_point":{"last_passed_rate":%s,"first_failed_rate":%s}}}}\n' "$2" "$3" "$4" > "$d/suites/$1"
+}
+printf 'llm-direct 10 1 1.0 2.0 3.0 300 0\nllm-direct 10 2 3.0 4.0 5.0 300 0\nllm-direct 10 3 2.0 3.0 4.0 300 0\n' > "$d/bench/candidate/runs.tsv"
+load stress-compare.json "AMD EPYC" 200 400; load stress-previous.json "AMD EPYC" 400 800
+limits() { python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["load_limit"], sort_keys=True))' "$d/summary.json"; }
+summarize() { python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/dev/null; }
+summarize
+[ "$(limits)" = '{"candidate": {"cpu_model": "AMD EPYC", "pass": true, "paths": {"llm-key": {"first_failed_rate": 400, "last_passed_rate": 200}}, "status": "measured", "version": "0.9.0"}, "previous": {"cpu_model": "AMD EPYC", "pass": true, "paths": {"llm-key": {"first_failed_rate": 800, "last_passed_rate": 400}}, "status": "measured", "version": "0.8.3"}}' ] ||
+  { echo "FAIL: load_limit"; limits; exit 1; }
+echo "ok   summary.json shows the load limit, version and processor of both releases"
+echo '{"not_measured":"the load tool was killed"}' > "$d/suites/stress-previous.json"; rm "$d/suites/stress-compare.json"
+summarize || { echo "FAIL: a load limit that was not measured is not a failure"; exit 1; }
+got=$(limits)
+[[ "$got" == *'"previous": {"reason": "the load tool was killed", "status": "not measured", "version": "0.8.3"}'* && "$got" == *'"candidate": {"reason": "no result file'* ]] ||
+  { echo "FAIL: not measured: $got"; exit 1; }
+echo "ok   a killed or missing load limit is \"not measured\" with the reason, and not a failure"
+for bad in '{"paths":{},"machine":"x"}' '{"paths":{"llm-key":"x"}}' '{"paths":{"llm-key":{"breaking_point":"x"}}}' '{"paths":[]}' '[]' '"x"' 'not json'; do
+  echo "$bad" > "$d/suites/stress-previous.json"
+  summarize || { echo "FAIL: a load limit $bad stops the summary"; exit 1; }
+  got=$(limits); [[ "$got" == *'"previous": {"reason": "'*'"status": "not measured"'* ]] || { echo "FAIL: $bad: $got"; exit 1; }
+done
+rm "$d/suites/stress-previous.json"
+echo "ok   a load limit with an unexpected shape is \"not measured\" and does not stop summary.json"
+
+# proof-load.py: one half of the pair. It always exits 0, and says why it has no result.
+suite() { printf '#!/usr/bin/env bash\n%s\n' "$1" > "$tmp/suite.sh"; chmod +x "$tmp/suite.sh"; }
+measure() { rm -rf "$tmp/load"; STRESS="$tmp/suite.sh" python3 -I .github/scripts/proof-load.py stress-previous "$tmp/load" >"$tmp/load.log" 2>&1 || { echo "FAIL: proof-load.py must exit 0"; cat "$tmp/load.log"; exit 1; }; }
+result() { jq -c . "$tmp/load/suites/stress-previous.json"; }
+suite 'mkdir -p "$OUT/raw/stress"; echo log > "$OUT/raw/stress/summary.log"; echo "{\"pass\":true,\"candidate\":{\"commit\":\"abc\"}}" > "$OUT/stress.json"'
+COMMIT=v0.8.3 measure
+[ "$(result)" = '{"pass":true,"candidate":{"commit":"v0.8.3"}}' ] && [ -f "$tmp/load/suites/raw/stress-previous/summary.log" ] || { echo "FAIL: result: $(result)"; exit 1; }
+measure; [ "$(result)" = '{"pass":true,"candidate":{"commit":"abc"}}' ] || { echo "FAIL: without COMMIT: $(result)"; exit 1; }
+echo "ok   proof-load.py keeps the suite's result and raw files, with the tag as the commit of the previous release"
+suite 'sleep 30 & echo "{\"pass\":true}" > "$OUT/stress.json"'; SECONDS=0; LOAD_LIMIT=25 measure
+[ "$(result)" = '{"pass":true}' ] && (( SECONDS < 20 )) || { echo "FAIL: a child process left running: $(result) after $SECONDS s"; exit 1; }
+echo "ok   a child process that the suite leaves running does not turn its result into \"not measured\""
+suite 'echo "FAIL load tool failed on llm-key at 1600: command terminated with exit code 137"; exit 1'
+measure; [ "$(result)" = '{"not_measured":"FAIL load tool failed on llm-key at 1600: command terminated with exit code 137"}' ] || { echo "FAIL: killed: $(result)"; exit 1; }
+suite 'exit 3'; measure; [[ "$(result)" == *'ended with exit code 3'* ]] || { echo "FAIL: exit code: $(result)"; exit 1; }
+suite 'exit 0'; measure; [[ "$(result)" == *'wrote no readable result'* ]] || { echo "FAIL: no file: $(result)"; exit 1; }
+suite 'sleep 30 & sleep 30'; SECONDS=0; LOAD_LIMIT=1 measure
+[[ "$(result)" == *'did not finish within 1 seconds'* ]] && (( SECONDS < 20 )) || { echo "FAIL: hang: $(result) after $SECONDS s"; exit 1; }
+STRESS="$tmp/none.sh" python3 -I .github/scripts/proof-load.py stress-previous "$tmp/load" >/dev/null 2>&1 || { echo "FAIL: a suite that cannot start must not fail proof-load.py"; exit 1; }
+[[ "$(result)" == *'not_measured'* ]] || { echo "FAIL: cannot start: $(result)"; exit 1; }
+echo "ok   a killed, failed, silent, hanging or missing suite is \"not measured\" with the reason, and the step exits 0"
+
 echo "PASS proof-runner_test"

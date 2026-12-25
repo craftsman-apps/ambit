@@ -76,6 +76,9 @@ helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.10.0 -n
 
 Keep the console host on a private network or behind your VPN; the sign-in and admin pages are there. An identity provider that sends SCIM requests must still reach `/scim/v2/` on it.
 
+One more known weakness in the bundled Dex is not closed by 0.10.0. It waits for a Dex release and is listed as `affected` in
+`security/ambit.openvex.json`.
+
 The chart `values.yaml` lists every setting with a comment. The sections below cover the ones most installs change.
 
 ## Sign-in for your company
@@ -525,6 +528,8 @@ Set the list to the namespaces of your gateways (it must include the release nam
 - A gateway of your own (a `Gateway`, with or without an `AgentgatewayParameters`) runs as the service account of the gateway's name: do not set another `serviceAccountName` in a patch of its Deployment, and do not give a gateway a name that ends in `-proxy-runner` or `-sa` (`ambit-workload-creators`). Only the ToolHive operator starts workloads as `<server>-proxy-runner`: your own tools in these namespaces use another account. An `MCPServer` runs as `<server>-sa`, so do not set `spec.serviceAccount` on it.
 - Argo CD and Flux that run in another namespace and apply Ambit's chart or your own objects are not affected. The Argo CD files that `ambit init --gitops argocd` writes set the Pod Security level on the release namespace (`managedNamespaceMetadata` of the `ambit-crds` Application); change it there if you want another level. Argo CD renders the chart without access to the cluster, so it also sets the level of `connections.podSecurityLevel` (`baseline` by default) on the grants namespace again at each sync: set that value to the level you chose.
 - The chart sets the Pod Security level only on the grants namespace, and only when it has none. When Helm can read the namespace, the label it has stays. When the chart is rendered without access to the cluster (Argo CD), it cannot read the label, so it writes `connections.podSecurityLevel` (`privileged`, `baseline` or `restricted`; default `baseline`) at each sync: set this value in the values of the Application to the level you chose, or each sync replaces it. The other namespaces in `agentgateway.rbac.gatewayNamespaces` are yours: set `pod-security.kubernetes.io/enforce` on them in the same way (the policy `ambit-workload-host-settings` already covers workloads of Ambit's accounts there).
+
+**The controller reads the pods of the release namespace.** `ambit-controller` may `get`, `list` and `watch` pods there, to see that the pod or container of a `stdio` MCP server was replaced and to repair its proxy ([Server versions and restarts](mcp-gateway.md#server-versions-and-restarts)). It may not read their logs, run commands in them or delete them. It takes only ToolHive's pods into its memory and drops their specs. The right itself cannot be narrower than that: the account can read the spec of every pod of the namespace from the API server, including environment variables whose values are written into the spec (not the values of Secrets that a variable only names).
 
 ### Network of MCP servers
 

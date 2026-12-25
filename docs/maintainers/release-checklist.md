@@ -74,7 +74,7 @@ kind is decided by the tag number, so the number is a release decision.
 
    ```sh
    gh workflow run release-proof.yml -f ref=<the full commit ID of the release commit>
-   gh run watch   # choose the run; it takes about 3.5 hours
+   gh run watch   # choose the run; it takes about 75 minutes
    ```
 
    `previous` is the highest stable `v*` tag that is not on the release commit (`-f previous=v0.8.3` names another one; on a
@@ -84,16 +84,25 @@ kind is decided by the tag number, so the number is a release decision.
    is the one the release commit contains.
    The run installs the previous release from its published charts and image and measures it with `test/bench.sh`, then runs
    `ambit upgrade` to the commit on the same cluster (the upgrade a customer makes) and measures it with `test/bench.sh` and the
-   same settings, both after the same settle step; then it runs the Pod Security check, `test/contracts.sh`, the breaking-point and
-   restart suites, and (on a second, fresh cluster) the rollback to the previous release. `-f measure_only=true` runs only the
-   measure job, under the name "release-proof measure-only <commit>", which the release workflow never accepts. In parallel it calls `ci.yml` on the commit for the attack tests
+   same settings, both after the same settle step; then it runs the Pod Security check, `test/contracts.sh` and the
+   breaking-point suite (job `measure`). At the same time the job `restarts` upgrades its own cluster the same way and runs the
+   restart suite, and the job `rollback` runs the rollback to the previous release. After it has uploaded the rollback result,
+   the job `rollback` also runs the breaking-point suite for the candidate and for the previous release on the same machine,
+   for information only: it never fails the run, and it is not comparable with `stress.json`, because it starts from fresh
+   clusters. Each of the three jobs uploads its results and then fails when a suite of it failed. Find the cause of a
+   failed suite before you use "Re-run failed jobs"; without a finding, re-run only for a problem of the GitHub machine.
+   When GitHub gave no macOS machine for the first try of the attack tests, "Re-run failed jobs" is needed, also when the
+   second try passed.
+   `-f measure_only=true` runs only these three jobs, under the name "release-proof measure-only <commit>", which the release workflow never accepts. In parallel it calls `ci.yml` on the commit for the attack tests
    (skipped, with a notice, while their files are not in the commit); its `attack-join` job writes and uploads the attack
    report even after failed or incomplete jobs and fails on any failed check or on any `not_run` check without the owner's
    written reason in the `attack_not_run_approved` input (empty by default: no approval). The run fails when any suite fails. Read the
    job summary and download the artifact `ambit-proven-<commit>`: `summary.json` (pass or fail per suite; the medians of both
    versions; the label "measured on a GitHub-hosted runner"), `runner.json` (runner label, image, CPU, memory, kind and
-   Kubernetes versions, start and end time), `bench/previous` and `bench/candidate` (`runs.tsv` with the sender lag and node CPU of each run, `node-cpu.log`, `summary.md`) and `suites/`
-   (`stress.json`, `restarts.json`, `rollback.json`, `pod-security.json`; with the attack tests also `attack-results.json`).
+   Kubernetes versions, start and end time of the machine of the benches; `runner-restarts.json` and `runner-rollback.json` for
+   the two other jobs), `bench/previous` and `bench/candidate` (`runs.tsv` with the sender lag and node CPU of each run, `node-cpu.log`, `summary.md`) and `suites/`
+   (`stress.json`, `restarts.json`, `rollback.json`, `pod-security.json`; `stress-compare.json` and `stress-previous.json`,
+   the two load limits for information; with the attack tests also `attack-results.json`).
    The artifact is kept 90 days. Do not push the tag when the run failed: fix the cause, and run it again on the new commit.
    The first job of a full run, `plan`, runs the preset gate (`go run ./cmd/presetcheck gate`, the same check as `release-build.yml`) on the
    commit, before any cluster starts; a measure-only run skips it. Before any tag, release candidate tags (`v0.9.0-rc.1`) included, confirm that the

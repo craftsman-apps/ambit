@@ -150,7 +150,7 @@ This is the short list for an upgrade from 0.9.0 to 0.10.0. Each point names the
 10. Check that no `MCPServer` is `Failed` (`kubectl get mcpservers -A`), that the pods are ready, and that `ambit status` and `ambit check` show no new failure. A server can restart once more, and a tool can show as changed and need an approval ([MCP 2025-11-25](#to-the-release-that-asks-servers-in-mcp-2025-11-25-0100), [newest tool list](#to-the-release-where-the-guard-uses-the-newest-tool-list-0100)).
 11. If other people could read the Secret `ambit-initial-admin` before, run `ambit admin reset-password` ([admin password](#to-the-release-that-keeps-only-a-hash-of-the-first-admin-password-0100)).
 12. Check your dollar limits and notification events ([spending limits](#to-the-release-with-cache-prices-in-spending-limits-0100)).
-13. Read the sections for the features you use: [two audit collectors](#to-the-release-with-two-audit-collectors-0100) (memory of the nodes: a default limit of 512Mi for each pod), [the temporary folder](#to-the-release-with-a-temporary-folder-for-mcp-servers-0100), [the page for each person](#to-the-release-with-a-page-for-each-person-0100) and [reports to makers](#to-the-release-where-usage-and-crash-reports-to-makers-are-off-0100).
+13. Read the sections for the features you use: [two audit collectors](#to-the-release-with-two-audit-collectors-0100) (memory of the nodes: a default limit of 512Mi for each pod), [the temporary folder](#to-the-release-with-a-temporary-folder-for-mcp-servers-0100), [the page for each person](#to-the-release-with-a-page-for-each-person-0100), [an erasure that also removes kept groups and searched addresses](#to-the-release-where-an-erasure-also-removes-kept-groups-and-searched-addresses-0100) and [reports to makers](#to-the-release-where-usage-and-crash-reports-to-makers-are-off-0100).
 
 **Rolling back.** `helm rollback` to 0.9.0 works, with work before it: save the Budgets that have a week or month limit ([spending limits](#to-the-release-with-cache-prices-in-spending-limits-0100)), and reset the ClickHouse setting of [deduplicated audit records](#to-the-release-with-deduplicated-audit-records-0100). Roll back an install made with Helm 4 with `--server-side=false` ([Rolling back an install made with Helm 4](#rolling-back-an-install-made-with-helm-4)). The budget counts start again ([the counter volume](#to-the-release-where-the-bundled-valkey-keeps-its-counters-on-a-volume-0100)), and the bootstrap admin needs one more step for a new password check ([admin password](#to-the-release-that-keeps-only-a-hash-of-the-first-admin-password-0100)).
 
@@ -346,6 +346,20 @@ kubectl get servers,serverrequests,connections.ambitproject.dev -A -o jsonpath='
 ```
 
 The command does not find a password that contains a slash.
+
+Audit records of app actions that were written before the upgrade keep a password that was in an address. Replace that password at
+the vendor. The records go away at the end of `evidence.retention`, if it is set.
+
+## To the release where an erasure also removes kept groups and searched addresses (0.10.0)
+
+**One step for each person that you erased before the upgrade.** An erasure of an earlier release left the email address in access
+records of requests that had it in the URL, and it kept the groups from the person's sign-ins.
+
+1. Run the last two statements of [Stored usage data of the person](offboarding.md#stored-usage-data-of-the-person) with the
+   person's address.
+2. Ask for the erasure once more with the same address ([Erasing a person from capture](offboarding.md#erasing-a-person-from-capture)).
+   Leave this step out if the address belongs to another person now: an erasure would also delete the captured content of that
+   person. If capture was never turned on, set `capture.enabled: true` for this step (it needs `evidence.enabled: true`).
 
 ## To the release where usage and crash reports to makers are off (0.10.0)
 

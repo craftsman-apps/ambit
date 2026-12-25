@@ -114,6 +114,15 @@ export type MyAccess = {
   groups: string[]; models: string[];
   servers: { server: string; allTools: boolean; tools: string[]; rules: string[] }[];
 };
+// A person's own budget (GET /api/me/budget). A person limit has limit, own used and percent (used and percent are absent
+// when unknown, never 0). A group limit has state only: never the group's limit, use or percent.
+export type MyBudgetLimit = {
+  per: "person" | "group"; window: "month" | "week" | "day" | "minute"; kind: "dollars" | "requests";
+  limit?: number; used?: number | null; percent?: number | null; state?: "available" | "almost used" | "reached";
+  resetsAt: string; countedSince?: string;
+};
+export type MyBudgetView = { group: string; enforced: boolean; limits: MyBudgetLimit[] };
+export type MyBudget = { budgets: MyBudgetView[]; countsMissing: boolean };
 
 // An error from the console API: Message is plain words for the person; Field names the form field it belongs to
 // (the server sets it for an input mistake), so a form can show it next to that field.
@@ -183,7 +192,7 @@ export const useRules = (o?: Fresh) => useQuery({ queryKey: ["rules"], ...o, que
 export type UserUse = { email: string; used: number; spent: number };
 // One limit of a Budget with what is used of it in the current window: used for the whole group, users for a person limit.
 export type BudgetLimit = { window: "month" | "week" | "day" | "minute"; kind: "dollars" | "requests"; per: "group" | "person"; limit: number;
-  used: number | null; percent: number | null; users?: { email: string; used: number; percent: number }[]; resetsAt: string; countedSince?: string };
+  used: number | null; percent: number | null; users?: { email: string; used: number; percent: number }[]; resetsAt: string; countedSince?: string; unknown?: boolean };
 export type BudgetView = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: UserUse[];
   groupDollarLimit: string; userDollarLimit: string; groupSpent: number; groupMinuteLimit?: number | null; userMinuteLimit?: number | null;
   groupWeekDollarLimit?: string; userWeekDollarLimit?: string; groupMonthDollarLimit?: string; userMonthDollarLimit?: string; limits?: BudgetLimit[]; places?: number;
@@ -209,6 +218,7 @@ export const useRequests = (o?: Fresh) => useQuery({ queryKey: ["server-requests
 export type Approvers = { approvers: { email: string; role: "admin" | "approver" }[] };
 export const useApprovers = () => useQuery({ queryKey: ["approvers"], queryFn: () => getJSON<Approvers>("/api/server-requests/approvers") });
 export const useMyAccess = (o?: Fresh) => useQuery({ queryKey: ["my-access"], ...o, queryFn: () => getJSON<MyAccess>("/api/me/access") });
+export const useMyBudget = (o?: Fresh) => useQuery({ queryKey: ["my-budget"], ...o, queryFn: () => getJSON<MyBudget>("/api/me/budget") });
 export const useConfig = () => useQuery({ queryKey: ["config"], staleTime: 60_000, refetchInterval: 60_000, queryFn: () => getJSON<Config>("/api/config") });
 export const useChanges = (enabled: boolean) =>
   useQuery({ queryKey: ["changes"], enabled, queryFn: () => getJSON<PullRequest[]>("/api/changes") });

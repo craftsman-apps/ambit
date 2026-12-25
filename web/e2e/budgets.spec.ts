@@ -64,6 +64,26 @@ test("without the counter store the limits and reset times stay", async ({ page 
   await expect(card.getByRole("meter")).toHaveCount(0);
 });
 
+test("two limits with one key show not known, and a marked person limit keeps its list", async ({ page }) => {
+  await setup(page);
+  const shared = limit("day", "requests", "person", 10, "2026-12-24T00:00:00Z",
+    { used: null, percent: null, unknown: true, users: [user(1, 4, 40), user(2, 9, 90)] });
+  const group = limit("day", "requests", "group", 100, "2026-12-24T00:00:00Z", { used: null, percent: null, unknown: true });
+  await list(page, [view("eng", { places: 1, limits: [shared] }), view("eng_user_viewer@example.com", { places: 1, limits: [group] })]);
+  await page.goto("/budgets");
+  const eng = page.getByTestId("budget-eng");
+  const other = page.getByTestId("budget-eng_user_viewer@example.com");
+  await expect(eng.getByTestId("limit")).toContainText("user01@example.com");
+  await expect(eng.getByTestId("limit")).toContainText("4 of 10 requests");
+  await expect(eng.getByTestId("limit")).toContainText("user02@example.com");
+  await expect(eng.getByTestId("limit")).toContainText("9 of 10 requests");
+  await expect(eng.getByTestId("limit")).toContainText("The use of somebody is not known.");
+  await expect(eng.getByRole("meter")).toHaveCount(2);
+  await expect(eng.getByText("Nobody has used it in this window.")).toHaveCount(0);
+  await expect(other.getByTestId("limit")).toContainText("Limit 100 requests, use not known");
+  await expect(other.getByText("Nobody has used it in this window.")).toHaveCount(0);
+});
+
 test("a cap is shown with its own decimals", async ({ page }) => {
   await setup(page);
   const week = "2026-12-28T00:00:00Z";

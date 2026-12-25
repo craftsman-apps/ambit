@@ -112,6 +112,8 @@ type Catalog struct {
 	// AccessMode is the --access-mode value of this install ("enforce" or "audit"); /api/config uses it only
 	// until the controller has published ambit-access-mode.
 	AccessMode string
+	// erasureCache keeps the pubkeys ConfigMap's salt and marks for the own-budget route for about 30 seconds.
+	erasureCache erasureCache
 }
 
 // Config tells the console UI how changes are applied.
@@ -310,6 +312,7 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 	mux.HandleFunc("POST /api/server-requests/{name}/approve", decide(AppApproveRefused, c.approveRequest))
 	mux.HandleFunc("POST /api/server-requests/{name}/deny", decide(AppDenyRefused, c.denyRequest))
 	mux.HandleFunc("GET /api/me/access", read(c.myAccess))
+	mux.HandleFunc("GET /api/me/budget", read(c.myBudget))
 	mux.HandleFunc("GET /api/config", read(c.config))
 	mux.HandleFunc("GET /api/changes", read(c.changes))
 	mux.HandleFunc("GET /api/changes/{number}", read(c.change))

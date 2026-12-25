@@ -221,6 +221,13 @@
     },
     "status": 200
   },
+  "/api/me/budget": {
+    "body": {
+      "budgets": [],
+      "countsMissing": false
+    },
+    "status": 200
+  },
   "/api/models": {
     "body": [
       {

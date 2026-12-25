@@ -1,12 +1,12 @@
 ---
 title: How to set per-team LLM spending limits
 sidebar_label: Set spending limits
-description: Limit what a group and each person in it may use per day, by number of requests or by estimated dollars, and see the request that is refused.
+description: Limit requests per day or minute and estimated dollars per day, week or month for a group and each person in it when budgets are on, and see the refusal.
 ---
 
 # How to set per-team LLM spending limits
 
-**What you get:** a daily limit for each team and for each person in it. When a limit is used up, the gateway refuses new requests with HTTP 429 until midnight UTC.
+**What you get:** when budgets are on (`limits.enabled`), a limit for each team and for each person in it, in requests per day or minute and estimated dollars per day, week or month. When a limit is used up, the gateway refuses new requests with HTTP 429 until the window resets.
 
 A `Budget` belongs to one group. It can limit **requests**, **estimated dollars**, or both. This guide shows both: a request limit for engineering and a dollar limit for sales.
 

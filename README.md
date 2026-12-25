@@ -25,7 +25,7 @@ Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway a
 
 Ambit is a self-hosted gateway, built on agentgateway, ToolHive and other open-source projects, that controls a company's use of AI. It decides who may use which AI models and which work apps (through MCP), sets spending limits, keeps an audit record, and removes access when someone leaves the company.
 
-Ambit is built on agentgateway: a self-hosted control proxy that helps a company monitor, limit and audit the AI agents that call its tools. Each agent has an owner, a list of the tools it may use, and its own keys. With audit on (it is on by default, and delivery of records is best effort), every call is recorded with the agent and its owner, and an admin can export evidence of a stop. An admin, or the owner of a person's agent, can stop the agent (the kill switch is experimental, and its stop time was measured only on a test cluster). Agents on hosted platforms that can call an HTTPS MCP address with an API key in the `x-api-key` or `Authorization: Bearer` header (the guides cover Grok Bot and Copilot Studio as examples) can connect through an optional public front door. Agents and the front door are experimental in 0.8.x, and the request shapes are tested on a test cluster, not yet with a live platform account.
+Ambit is built on agentgateway: a self-hosted control proxy that helps a company monitor, limit and audit the AI agents that call its tools. Each agent has an owner, a list of the tools it may use, and its own keys. With audit on (it is on by default, and delivery of records is best effort), every call is recorded with the agent and its owner, and an admin can export evidence of a stop. An admin, or the owner of a person's agent, can stop the agent (the kill switch is experimental, and its stop time was measured only on a test cluster). Agents on hosted platforms that can call an HTTPS MCP address with an API key in the `x-api-key` or `Authorization: Bearer` header (the guides cover Grok Bot and Copilot Studio as examples) can connect through an optional public front door. Agents and the front door are experimental in 0.10.x, and the request shapes are tested on a test cluster, not yet with a live platform account.
 
 [agentgateway](https://agentgateway.dev) handles the traffic and [ToolHive](https://github.com/stacklok/toolhive) runs the MCP servers. Ambit adds identity-provider access rules, a console, per-person app sign-in, budgets, audit and offboarding, in one Helm chart.
 
@@ -41,7 +41,7 @@ Ambit is built on agentgateway: a self-hosted control proxy that helps a company
 | Each team shares one provider API key, copied into scripts and laptops. | People sign in, or use a personal API key. Provider keys stay inside Ambit. |
 | Anyone who has the key can use any model. | Access rules based on your identity provider's groups decide which models and MCP servers each team may use. |
 | AI agents connect to work apps on their own, often through one shared service account. | Every MCP call passes one gateway. People connect their own app accounts, tools are checked, and personal data in results is masked. |
-| The cost shows up on next month's bill. | Daily limits per group and per person, in requests or in dollars. |
+| The cost shows up on next month's bill. | Limits per group and per person, in requests per day or minute, or estimated dollars per day, week or month. |
 | Nobody can say who sent what to which model. | With audit on (the default since 0.9.0), every call is recorded with the person who made it, refusals included; delivery of records is best effort. |
 | Someone leaves, and their keys work until someone remembers to rotate them. | The identity provider disables them, and their keys, sessions and app sign-ins stop at once. |
 
@@ -59,7 +59,7 @@ Blue is the path every request takes; grey is how admins and your identity provi
 - **Approved models for coding tools.** Claude Code, Cursor and SDKs call your models through one address, with a personal API key or a token from your identity provider.
 - **Models per team.** Access rules map identity-provider groups to models. Once a rule exists for a model or tool, access is denied unless a rule allows it.
 - **MCP servers with per-person sign-in.** People connect their own account to an app (for example GitHub or Slack). An admin chooses which tools of each MCP server a group may call.
-- **Budgets.** Daily limits per group and per person, in requests and in estimated dollars.
+- **Budgets.** Limits per group and per person, in requests per day or minute and estimated dollars per day, week or month.
 - **Offboarding.** When the identity provider deactivates someone, Ambit revokes their sessions, API keys and stored app grants.
 
 With audit on (the default since 0.9.0; delivery of records is best effort), every call is kept in an audit log with the person who made it, refusals included, and shown in the console.

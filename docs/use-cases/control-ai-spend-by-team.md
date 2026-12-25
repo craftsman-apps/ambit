@@ -1,13 +1,13 @@
 ---
 title: Control AI spend by team
-description: Set a daily limit for each team and each person, in requests or estimated dollars, and see who uses what. Budgets are off until limits.enabled is true.
+description: Set limits for each team and person in requests per day or minute and estimated dollars per day, week or month. Budgets are off until limits.enabled is true.
 ---
 
 # Control AI spend by team
 
 **The problem.** Teams share one provider API key. The cost shows up on next month's bill, and nobody can say which team or person caused it.
 
-**What Ambit does.** Provider keys stay inside Ambit. People sign in, or use a personal API key. A `Budget` limits what one identity-provider group, and each person in it, may use per day of model requests, in requests, in estimated dollars, or both. When a daily limit is used up, the gateway refuses new requests with HTTP 429 until midnight UTC (a per-minute limit resets at the next minute). Budgets work only when `limits.enabled` is `true` in the Helm values; it is off until you set it. If the budget store is down, the default setting lets requests through uncounted.
+**What Ambit does.** Provider keys stay inside Ambit. People sign in, or use a personal API key. A `Budget` limits what one identity-provider group, and each person in it, may use in model requests: requests per day or per minute, and estimated dollars per day, week or month, or both. When a limit is used up, the gateway refuses new requests with HTTP 429 until the limit resets (midnight UTC for a day limit, the next Monday for a week limit, the next 1st for a month limit, and the next minute for a per-minute limit). Budgets work only when `limits.enabled` is `true` in the Helm values; it is off until you set it. If the budget store is down, the default setting lets requests through uncounted.
 
 ## What you do
 

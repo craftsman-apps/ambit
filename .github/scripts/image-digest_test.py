@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 
@@ -55,58 +56,140 @@ check(mod.valid_token_realm("http://127.0.0.1:5000/token", "127.0.0.1:5000"), "p
 check(not mod.valid_token_realm("file:///tmp/token", "127.0.0.1:5000"), "a file: token realm is rejected")
 check(not mod.valid_token_realm("ftp://127.0.0.1/token", "127.0.0.1:5000"), "an ftp: token realm is rejected")
 
-# Network retry: only "connection reset by peer" and "read operation timed out" get one retry.
-check(mod.is_transient_network_error(ConnectionResetError(54, "Connection reset by peer")),
-      "connection reset by peer is a transient network error")
-check(mod.is_transient_network_error(TimeoutError("The read operation timed out")),
-      "read operation timed out is a transient network error")
+# Network retry: up to 3 tries after a closed or reset connection, a time-out, HTTP 429 or 5xx; one try for everything else.
+os.environ["RETRY_PAUSE"] = "0"
+
+
+class Flaky(http.server.BaseHTTPRequestHandler):
+    """Answers each request with the next entry of `plan` (the last one repeats): "close" closes the connection without a
+    response, a number is that status."""
+
+    plan: list = []
+    requests = 0
+
+    def do_GET(self):  # noqa: N802
+        cls = type(self)
+        step = cls.plan[min(cls.requests, len(cls.plan) - 1)]
+        cls.requests += 1
+        if step == "close":
+            self.close_connection = True
+            return
+        self.send_response(step)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args):
+        pass
+
+
+flaky = http.server.HTTPServer(("127.0.0.1", 0), Flaky)
+threading.Thread(target=flaky.serve_forever, daemon=True).start()
+
+
+def fetched(*plan):
+    """(the body or the error's text, the number of requests) of a fetch with retry from a server that answers `plan`."""
+    Flaky.plan, Flaky.requests = list(plan), 0
+    try:
+        body = mod.with_network_retry(mod._fetch, f"127.0.0.1:{flaky.server_port}", "repo", "manifests/x")[0]
+    except Exception as err:  # noqa: BLE001
+        return str(err), Flaky.requests
+    return body, Flaky.requests
+
+
+for first in ("close", 429, 500, 502, 503, 504):
+    check(fetched(first, 200) == (b"ok", 2), f"{first} once: the second try passes")
+check(fetched("close", 503, 200) == (b"ok", 3), "two failures: the third try passes")
+for always in ("close", 503):
+    body, tries = fetched(always)
+    check(body != b"ok" and tries == 3, f"{always} every time: it fails after the third try ({tries} requests)")
+for status in (400, 403, 404):
+    body, tries = fetched(status, 200)
+    check(f"HTTP {status}" in str(body) and tries == 1, f"HTTP {status} is not tried again ({tries} requests)")
+body, tries = fetched(401, 200)
+check(body != b"ok" and tries == 1, f"401 without a token realm is not tried again ({tries} requests)")
+flaky.shutdown()
+
+
+class Stubborn(http.server.BaseHTTPRequestHandler):
+    """"/v2/refuse/..." asks for a token and refuses it too; "/v2/drip/..." sends one byte at a time and never ends."""
+
+    requests: list = []
+
+    def do_GET(self):  # noqa: N802
+        self.requests.append(self.path.split("?")[0])
+        if self.path.startswith("/token"):
+            body = b'{"token":"x"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path.startswith("/v2/refuse/"):
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", f'Bearer realm="http://127.0.0.1:{self.server.server_port}/token"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self.send_response(200)
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            try:
+                while True:
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.2)
+            except OSError:
+                pass
+
+    def log_message(self, *args):
+        pass
+
+
+stubborn = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stubborn)
+stubborn.daemon_threads = True
+threading.Thread(target=stubborn.serve_forever, daemon=True).start()
+body, _ = None, None
+try:
+    mod.with_network_retry(mod._fetch, f"127.0.0.1:{stubborn.server_port}", "refuse", "manifests/x")
+    said = "no error"
+except Exception as err:  # noqa: BLE001
+    said = str(err)
+check("refused the token" in said and Stubborn.requests == ["/v2/refuse/manifests/x", "/token", "/v2/refuse/manifests/x"],
+      f"a 401 with the token too fails after one token request: {said[:200]} {len(Stubborn.requests)} requests")
+for args in ([f"127.0.0.1:{stubborn.server_port}/drip:1"], ["--platforms", f"127.0.0.1:{stubborn.server_port}/drip@sha256:" + "a" * 64]):
+    try:
+        p = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, timeout=20,
+                           env=dict(os.environ, IMAGE_DIGEST_TIMEOUT="1"))
+        got = (p.returncode, p.stdout, p.stderr)
+    except subprocess.TimeoutExpired:
+        got = (None, "", "still running after 20 s")
+    check(got[0] == 1 and got[1] == "" and "no result within 1 s" in got[2],
+          f"the total time limit fails the run and prints no result ({args[0][:2]}): {got}")
+stubborn.shutdown()
+
+check(mod.is_transient_network_error(TimeoutError("timed out")), "a time-out is transient")
+check(mod.is_transient_network_error(urllib.error.URLError(socket.timeout("timed out"))), "a URLError that wraps a time-out is transient")
 check(mod.is_transient_network_error(urllib.error.URLError(ConnectionResetError(54, "Connection reset by peer"))),
       "a URLError that wraps a connection reset is transient")
-check(not mod.is_transient_network_error(ValueError("GET https://registry.example/v2/x: HTTP 400 Bad Request")),
-      "an HTTP error is not retried")
-check(not mod.is_transient_network_error(TimeoutError("timed out")),
-      "a timeout without the read-operation wording is not retried")
-os.environ["RETRY_PAUSE"] = "0"
-retry_calls = []
+for code, want in ((401, False), (403, False), (404, False), (429, True), (503, True)):
+    token_error = urllib.error.HTTPError("https://registry.example/token", code, "x", {}, None)
+    check(mod.is_transient_network_error(token_error) is want, f"HTTP {code} of a token request: tried again is {want}")
+check(not mod.is_transient_network_error(urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))),
+      "a refused connection is not tried again")
+wrong = []
 
 
-def flaky_reset():
-    retry_calls.append(1)
-    if len(retry_calls) == 1:
-        raise ConnectionResetError(54, "Connection reset by peer")
-    return "retry result"
-
-
-check(mod.with_network_retry(flaky_reset) == "retry result" and len(retry_calls) == 2,
-      "with_network_retry returns the result of the one retry")
-retry_calls.clear()
-
-
-def http_error():
-    retry_calls.append(1)
-    raise ValueError("GET https://registry.example/v2/x: HTTP 400 Bad Request")
+def wrong_digest():
+    wrong.append(1)
+    mod._check_manifest_digest("registry.example", "repo", "sha256:" + "0" * 64, b"{}", {}, "manifest")
 
 
 try:
-    mod.with_network_retry(http_error)
-    other_failed = False
-except ValueError:
-    other_failed = True
-check(other_failed and len(retry_calls) == 1, "with_network_retry fails at once on any other error")
-retry_calls.clear()
-
-
-def always_timeout():
-    retry_calls.append(1)
-    raise TimeoutError("The read operation timed out")
-
-
-try:
-    mod.with_network_retry(always_timeout)
-    twice_failed = False
-except TimeoutError:
-    twice_failed = True
-check(twice_failed and len(retry_calls) == 2, "with_network_retry never runs a third time")
+    mod.with_network_retry(wrong_digest)
+    refused = False
+except ValueError as err:
+    refused = "hashes to" in str(err)
+check(refused and len(wrong) == 1, "a wrong digest fails at once")
 
 config_amd = json.dumps({"os": "linux", "architecture": "amd64"}).encode()
 config_arm = json.dumps({"os": "linux", "architecture": "arm64"}).encode()

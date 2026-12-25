@@ -67,29 +67,37 @@ def hook_refused(st, tok):
     return st == 403 and tok.get("error") == "access_denied" and str(tok.get("error_description", "")).startswith("The token hook target responded with an error.")
 
 
+def stop(name, detail):
+    """A failed check that the rest of the run needs: end here with the FAIL line, not with a crash on the missing token."""
+    check(name, False, detail)
+    e2efail.report(fails)
+    print("FAILED: " + ", ".join(fails), flush=True)
+    sys.exit(1)
+
+
 def connect(user, tick, name, just_decided=False):
     st, _, reg = register(REDIRECT, name)
     cid = reg["client_id"]
-    # ambit-auth keeps its last read of the offboarding and held lists for a few seconds: a sign-in right after an admin
-    # decision can still see the old list, so try again until it goes through (at most 60 s).
-    end = time.time() + 60
-    while True:
-        kind, res = sign_in(Browser(), cid, user, tick=tick)
-        if kind == "code" or time.time() >= end:
-            break
-        time.sleep(2)
-    if kind != "code":
-        check(f"sign-in of {user} for {name}", False, (kind, res))
-        return cid, {}
-    st, tok = exchange(cid, res)
     # Right after an admin's decision about a held address: each ambit-auth pod reads the list again every 3 s, so the pod that
-    # serves the token hook can still refuse what the pod of the sign-in already allows. "Not yet": the same exchange again, at most 10 s.
-    end = time.time() + 10
-    while just_decided and hook_refused(st, tok) and time.time() < end:
-        time.sleep(1)
+    # serves the token hook can still refuse what the pod of the sign-in already allows. "Not yet" means a whole new sign-in (a
+    # code can be exchanged only once), at most 5 sign-ins, 3 s apart. A person who stays refused gets no token.
+    for left in reversed(range(5 if just_decided else 1)):
+        # ambit-auth keeps its last read of the offboarding and held lists for a few seconds: a sign-in right after an admin
+        # decision can still see the old list, so try again until it goes through (at most 60 s).
+        end = time.time() + 60
+        while True:
+            kind, res = sign_in(Browser(), cid, user, tick=tick)
+            if kind == "code" or time.time() >= end:
+                break
+            time.sleep(2)
+        if kind != "code":
+            stop(f"sign-in of {user} for {name}", (kind, res))
         st, tok = exchange(cid, res)
+        if not (left and hook_refused(st, tok)):
+            break
+        time.sleep(3)
     if st != 200:
-        check(f"token of {user} for {name}", False, (st, tok))
+        stop(f"token of {user} for {name}", (st, tok))
     return cid, tok
 
 

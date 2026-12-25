@@ -121,7 +121,7 @@ Every release file has a `.sigstore.json` file and a build provenance that `gh a
 - **ToolHive 0.82.0** (operator, proxy runner, vMCP and CRDs) and the **ToolHive registry API v1.10.0**. The proxy of every image MCP server restarts once and open MCP sessions end; the `VirtualMCPServer` and `MCPExternalAuthConfig` CRDs gain the optional field `upstreamProviders[].displayName`.
 - **ClickHouse 26.3.84.3** (it was 26.3.83.10), pinned by its digest: a newer patch on the 26.3 LTS (long-term support) line with upstream fixes. The bundled ClickHouse restarts once.
 - Docs: the limits and steps from the 0.10.0 security advisories now appear in the budgets, console, request-an-app, upgrading, alerts and install pages.
-- Build: updated Go modules (ClickHouse client v2.53.0, OpenTelemetry OTLP protos v1.12.0, google/jsonschema-go v0.4.4) and web packages (@tanstack/react-query 5.108.9, @tanstack/react-table 9.3.3, @playwright/test 1.66.1, Vite 8.4.5).
+- Build: updated Go modules (ClickHouse client v2.53.0, OpenTelemetry OTLP protos v1.12.0, google/jsonschema-go v0.4.4, grpc-go 1.85.1) and web packages (@tanstack/react-query 5.108.9, @tanstack/react-table 9.3.3, @playwright/test 1.66.1, Vite 8.4.5).
 
 ## 0.10.0 (2026-12-24)
 

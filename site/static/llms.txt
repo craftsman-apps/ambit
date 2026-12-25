@@ -7,7 +7,7 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 ## Product pages
 
 - [Agent control](https://ambitproject.dev/agent-control): an owner, its own key and a list of allowed tools for each agent, and a stop on every gateway (experimental).
-- [Models, tools and budgets](https://ambitproject.dev/access): access rules from company groups, and daily budgets. When a request needs approval, a different person must approve it; nobody approves their own request. An admin can still add a server directly.
+- [Models, tools and budgets](https://ambitproject.dev/access): access rules from company groups, and budgets per day, week or month. When a request needs approval, a different person must approve it; nobody approves their own request. An admin can still add a server directly.
 - [Audit trail](https://ambitproject.dev/audit-trail): every request that reaches a gateway is recorded when audit is on (on by default), refusals too, and delivery is best effort; no content unless an admin opens a capture window.
 - [Sign-in and offboarding](https://ambitproject.dev/sign-in): company sign-in through Dex, one account for each email address, and offboarding by SCIM.
 - [The stack](https://ambitproject.dev/stack): the open-source parts Ambit installs and joins, with the version of each.
@@ -29,7 +29,7 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 - [Connect your coding agents](https://ambitproject.dev/docs/guides/coding-tools): point Claude Code, Cursor, Codex and other tools at Ambit with a personal API key.
 - [Models per team](https://ambitproject.dev/docs/guides/models-per-team): access rules map identity provider groups to models; access is denied unless a rule allows it.
 - [Give an agent tools and apps](https://ambitproject.dev/docs/guides/mcp-apps): make an MCP server available and allow chosen tools to chosen groups.
-- [Set spending limits](https://ambitproject.dev/docs/guides/spending-limits): daily limits per group and per person, in requests or estimated dollars; budgets are off until `limits.enabled` is true.
+- [Set spending limits](https://ambitproject.dev/docs/guides/spending-limits): limits per group and per person, in requests per day or minute and estimated dollars per day, week or month; budgets are off until `limits.enabled` is true.
 - [Offboard someone who leaves](https://ambitproject.dev/docs/guides/someone-leaves): SCIM offboarding ends keys and sessions, revokes app grants at the provider when it has a revocation address, and keeps a record.
 - [Capture the content of calls](https://ambitproject.dev/docs/guides/content-capture): content capture is off by default; an admin turns it on for a set time, the text is masked and encrypted, and retention is short.
 
@@ -60,7 +60,7 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 ## Use cases
 
 - [Audit AI agent tool calls](https://ambitproject.dev/docs/use-cases/audit-ai-agent-tool-calls): record model and MCP tool calls, refusals included, with who made them; audit is on by default and delivery is best effort.
-- [Control AI spend by team](https://ambitproject.dev/docs/use-cases/control-ai-spend-by-team): daily limits per group and person in requests or estimated dollars; budgets are off until `limits.enabled` is true.
+- [Control AI spend by team](https://ambitproject.dev/docs/use-cases/control-ai-spend-by-team): limits per group and person in requests per day or minute and estimated dollars per day, week or month; budgets are off until `limits.enabled` is true.
 - [Offboard people and their AI agents](https://ambitproject.dev/docs/use-cases/offboard-people-and-ai-agents): SCIM deactivation ends keys and sessions and revokes app grants where a revocation address exists; agents are experimental and the call count needs audit on (on by default).
 - [Map Ambit to SOC 2, ISO 27001 and EU AI Act controls](https://ambitproject.dev/docs/use-cases/soc2-iso-27001-eu-ai-act-mapping): which controls Ambit's records support and your part; a mapping, not a certificate or a report.
 

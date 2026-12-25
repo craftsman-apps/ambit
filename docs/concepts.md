@@ -17,7 +17,7 @@ Think of Ambit as a building with one front desk. Every request to a model or to
 | `Model` | One model that clients may ask for, and where its provider credentials are. | `provider`, `model`, `credentialsRef`, `price`, `displayName` |
 | `AccessRule` | Who may use which models and which MCP servers. Rules only grant access. Nothing is allowed by default. | `groups`, `users` or `allSignedIn`, `models`, `servers`, `displayName` |
 | `Server` | One MCP server that clients may use. | `url` (a remote server) or `image` (run by ToolHive), `transport`, `mcpPort`, `connection`, `displayName` |
-| `Budget` | A daily limit for one identity-provider group, and for each person in it. | `group`, `groupRequestsPerDay`, `groupDollarsPerDay`, `userRequestsPerDay`, `userDollarsPerDay` |
+| `Budget` | A limit for one identity-provider group, and for each person in it: requests per day or minute, and estimated dollars per day, week or month. | `group`, `groupRequestsPerDay`, `userRequestsPerDay`, `groupDollarsPerDay`, `userDollarsPerDay`, `groupDollarsPerWeek`, `userDollarsPerWeek`, `groupDollarsPerMonth`, `userDollarsPerMonth`, `groupRequestsPerMinute`, `userRequestsPerMinute` |
 | `ModelRouter` | One model name (for example `auto`) that picks a `Model` for each request. | `model`, `default`, `classifier`, `routes` |
 | `Connection` | A work app (a SaaS OAuth registration, for example GitHub) that each person signs in to with their own account. | `clientID`, `clientSecretRef`, `authorizationURL`, `tokenURL`, `scopes`, `serverURL`, `revocationURL` |
 

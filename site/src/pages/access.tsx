@@ -18,7 +18,7 @@ export default function Access(): ReactNode {
         <><b>Rules from groups.</b> An access rule maps a group to models and <Term id="mcp-server">MCP servers</Term>. An admin chooses which tools of each server the group may call.</>,
         <><b><Term id="default-deny">Denied unless allowed.</Term></b> In enforcing mode, a new person, key or agent reaches no model and no tool until a rule allows it. In audit-only mode, requests pass and are recorded as would-be refused; sign-in and offboarding are still enforced. Budgets apply when they are on; tool pinning and argument limits apply only with the guard on.</>,
         <><b>A different person approves a request.</b> When a request needs approval, a different person must approve it; nobody approves their own request. An admin can still add a server directly. An image server must be <Term id="digest">pinned by digest</Term>; that is checked when the server is added. A <Term id="network-policy">network policy</Term> limits who can connect to it.</>,
-        <><b>Daily budgets.</b> Per group and per person, in requests or estimated dollars, and requests per minute. Model provider keys stay inside Ambit.</>,
+        <><b>Budgets.</b> Per group and per person, in requests per day or minute, or estimated dollars per day, week or month. Model provider keys stay inside Ambit.</>,
       ]}
       ctas={<><Link className="btn go" to="/docs/concepts">Read the concepts</Link><Link className="btn" to="/docs/budgets">Budgets docs</Link></>}
       figure={(
@@ -54,7 +54,7 @@ export default function Access(): ReactNode {
           <Steps items={[
             <><b>Identify.</b> The gateway reads the sign-in token or the key and finds the person or the agent, and the groups.</>,
             <><b>Allow.</b> An access rule must allow the model, or the MCP server and the tool. Anything else is refused.</>,
-            <><b>Budget.</b> A daily budget limits the group and each person in it. When it is used up, the call is refused with HTTP 429 until midnight UTC.</>,
+            <><b>Budget.</b> When budgets are on, a budget limits the group and each person in it. When a limit is used up, the call is refused with HTTP 429 until the day, week, month or minute resets.</>,
             <><b>Guard.</b> When you turn on the guard, personal data in the result of an MCP tool is <Term id="masking">masked</Term> before the agent sees it.</>,
             <><b>Record.</b> The call is recorded, refusals too. See <Link to="/audit-trail">Audit trail</Link>.</>,
           ]} />
@@ -82,11 +82,11 @@ export default function Access(): ReactNode {
         ]} />
       </Block>
 
-      <Block alt mk="Budgets" title="A budget counts per day, for a group and for each person in it.">
+      <Block alt mk="Budgets" title="A budget counts per day, week or month, and per minute, for a group and for each person in it.">
         <TableBox label="How a budget counts" head={['Property', 'Detail']} rows={[
           ['What it counts', 'Requests, estimated dollars, or both. Whichever runs out first refuses the request.'],
           ['Also', 'Requests per minute, to stop bursts.'],
-          ['When it resets', 'At midnight UTC.'],
+          ['When it resets', 'At midnight UTC for a day limit, the next Monday for a week limit, the next 1st for a month limit, and the next full minute for a per-minute limit.'],
           ['What a refusal is', 'HTTP 429.'],
           ['Where the counters are', 'In Valkey, behind the rate limit service. Every gateway replica shares them.'],
           ['What counts as a request', 'A model request that the gateway let through, whatever the model answered. A refused request is not counted toward a daily limit.'],

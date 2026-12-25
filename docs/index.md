@@ -27,7 +27,7 @@ Ambit is built on agentgateway: a self-hosted control proxy that helps a company
 | Each team shares one provider API key, copied into scripts and laptops. | People sign in, or use a personal API key. Provider keys stay inside Ambit. |
 | Anyone who has the key can use any model. | Access rules based on your identity provider's groups decide which models and MCP servers each team may use. |
 | AI agents connect to work apps on their own, often through one shared service account. | Every MCP call passes one gateway. People connect their own app accounts, tools are checked, and personal data in results is masked. |
-| The cost shows up on next month's bill. | Daily limits per group and per person, in requests or in dollars. |
+| The cost shows up on next month's bill. | Limits per group and per person, in requests per day or minute or in estimated dollars per day, week or month. |
 | Nobody can say who sent what to which model. | Every call is recorded, refusals included. |
 | Someone leaves, and their keys work until someone remembers to rotate them. | The identity provider disables them, and their keys, sessions and app sign-ins stop at once. |
 

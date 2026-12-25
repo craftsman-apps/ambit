@@ -1757,8 +1757,8 @@ def parse_masking_ids_output(text):
 UPGRADE_PART_PATHS = {"gateway": ("llm-key", "mcp-mask"), "guard": ("mcp-mask",),
                       "collector": ("llm-key", "mcp-mask"), "console": ("console",),
                       "clickhouse": ("llm-key", "mcp-mask")}
-# The upgrade replaces these; the gateway and ClickHouse may stay, and the report then names them.
-UPGRADE_MUST_RESTART = ("guard", "collector", "console")
+# These two run the image of the release, so every upgrade changes their pod template: an unchanged one was not upgraded.
+UPGRADE_MUST_CHANGE = ("guard", "console")
 UPGRADE_REQUEST_TIMEOUT_MS = 10000  # the load tool's -timeout in lib-ap9.sh
 
 
@@ -1772,6 +1772,40 @@ def read_part_rows(path):
         parts.setdefault(cols[1], []).append({
             "ms": int(cols[0]), "pod": cols[2], "uid": cols[3], "ready": cols[4] == "1",
             "deleting": cols[5] == "1", "starts": cols[6]})
+    return parts
+
+
+def part_of(kind, name, labels):
+    """The audited part of a workload, by the labels of its pod template (the same rule as for the pods in lib-ap9.sh)."""
+    if labels.get("gateway.networking.k8s.io/gateway-name") == "ambit":
+        return "gateway"
+    part = {"ambit-guard": "guard", "ambit-otel-collector": "collector", "ambit-console": "console"}.get(labels.get("app.kubernetes.io/name"))
+    if part:
+        return part
+    return "clickhouse" if kind == "StatefulSet" and name == "ambit-clickhouse" else None
+
+
+def upgrade_template_rows(doc):
+    """[(part, kind/name, hash of spec.template)] of `kubectl get deployments,statefulsets,daemonsets -o json`: a changed
+    pod template is what makes Kubernetes replace the pods. Only the hash is kept (the artifact is public)."""
+    rows = []
+    for w in doc["items"]:
+        template = w["spec"]["template"]
+        kind, name = w["kind"], w["metadata"]["name"]
+        part = part_of(kind, name, (template.get("metadata") or {}).get("labels") or {})
+        if part:
+            canonical = json.dumps(template, sort_keys=True, separators=(",", ":"))
+            rows.append((part, f"{kind}/{name}", hashlib.sha256(canonical.encode("utf-8")).hexdigest()))
+    return sorted(rows)
+
+
+def read_part_templates(path):
+    """{part: {(kind/name, hash)}} of a file written by upgrade-templates."""
+    parts = {}
+    for line in open(path, encoding="utf-8"):
+        cols = line.rstrip("\n").split("\t")
+        if len(cols) == 3:
+            parts.setdefault(cols[0], set()).add((cols[1], cols[2]))
     return parts
 
 
@@ -1897,7 +1931,7 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
                           candidate_version, started, ended, upgrade_started=None, upgrade_ready=None,
                           path_sessions_path=None, gateway_calls_path=None, masking_ids_path=None,
                           parts_before_path=None, parts_after_path=None, part_samples_path=None,
-                          mcp_sessions_path=None, clock_path=None):
+                          mcp_sessions_path=None, clock_path=None, templates_before_path=None, templates_after_path=None):
     """Build the upgrade_audit object from the raw files. Every applicable measurement is required: a missing file,
     an unconfirmed count, a failed query or a missing dispatch time/result fails the audit with a clear reason."""
     problems = []
@@ -2258,6 +2292,13 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
         part_restarts = compute_part_restarts(before_p, after_p, sample_rows)
     except Exception as e:
         problems.append(f"the upgrade audit part snapshots cannot be read: {e}")
+    templates = []
+    for path in (templates_before_path, templates_after_path):
+        try:
+            templates.append(read_part_templates(path) if path else {})
+        except OSError as e:
+            problems.append(f"the upgrade audit pod templates cannot be read: {e}")
+            templates.append({})
     if calls_skipped > 0:
         problems.append(f"{calls_skipped} skipped request(s) during the upgrade audit (limit 0)")
     if part_restarts:
@@ -2265,12 +2306,34 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
             pr["phases"] = {}
             pr["measured"] = True
             missing_at = [w for w in ("before", "after") if not pr[w]]
+            old, new = (t.get(part) for t in templates)
+            # A part with a changed pod template must restart; with the same template it must not. None: not known.
+            changed = pr["pod_template_changed"] = old != new if old and new else None
+            was, now = ({(p["pod_uid"], p["container_starts"]) for p in pr[w]} for w in ("before", "after"))
             if missing_at:
                 pr["measured"] = False
                 problems.append(f"not measured: part {part} was not found {' and '.join(missing_at)} the upgrade")
-            elif not pr["restarted"] and part in UPGRADE_MUST_RESTART:
+            elif changed is None:
                 pr["measured"] = False
-                problems.append(f"not measured: part {part} did not restart in this upgrade")
+                problems.append(f"not measured: part {part}: its pod template was not read before and after the upgrade")
+            elif changed and not pr["restarted"]:
+                pr["measured"] = False
+                problems.append(f"not measured: part {part} did not restart in this upgrade, although its pod template changed")
+            elif not changed and part in UPGRADE_MUST_CHANGE:
+                pr["measured"] = False
+                problems.append(f"not measured: part {part}: its pod template did not change, so it still runs the previous release")
+            elif not changed and was != now and (was <= now or now <= was):  # pods added or removed, none replaced
+                pr["measured"], pr["restarted"], pr["status"] = False, False, "not restarted in this upgrade"
+                problems.append(f"not measured: part {part} had {len(was)} pod(s) before the upgrade and {len(now)} after it, "
+                                "although its pod template did not change")
+            elif not changed and pr["restarted"]:
+                pr["measured"] = False
+                problems.append(f"not measured: part {part} restarted, although its pod template did not change")
+            elif not all(r["ready"] for r in after_p[part]):  # a first crash at this moment keeps the old start time
+                pr["measured"] = False
+                problems.append(f"not measured: part {part} was not ready when it was read after the upgrade")
+            elif not pr["restarted"]:
+                pr["status"] = "not restarted: its pod template did not change"
             if pr["restarted"]:
                 if pr["stop_time_ms"] is None or pr["ready_time_ms"] is None:
                     pr["measured"] = False
@@ -2430,6 +2493,17 @@ def cmd_upgrade_console_times_sql(args):
         sys.exit(2)
 
 
+def cmd_upgrade_templates(args):
+    """kubectl's workload list on stdin -> the template file. Fails and writes nothing when the input is not that list."""
+    try:
+        rows = upgrade_template_rows(json.load(sys.stdin))
+    except Exception as e:
+        print(f"the workload list cannot be read: {e}", file=sys.stderr)
+        sys.exit(2)
+    with open(args.out, "w", encoding="utf-8") as f:
+        f.writelines("\t".join(r) + "\n" for r in rows)
+
+
 def cmd_upgrade_audit(args):
     if args.not_measured is not None:
         doc = {"measured": False, "pass": False,
@@ -2448,7 +2522,8 @@ def cmd_upgrade_audit(args):
                                 args.allow_duplicates, args.previous_version, args.candidate_version,
                                 args.started, args.ended, args.upgrade_started, args.upgrade_ready,
                                 args.path_sessions, args.gateway_calls, args.masking_ids,
-                                args.parts_before, args.parts_after, args.part_samples, args.mcp_sessions, args.clock)
+                                args.parts_before, args.parts_after, args.part_samples, args.mcp_sessions, args.clock,
+                                args.templates_before, args.templates_after)
     if args.claim_failed:
         doc["measured"] = False
         doc["pass"] = False
@@ -3686,12 +3761,18 @@ def main():
     pct.add_argument("--pad-seconds", type=int, default=0)
     pct.set_defaults(func=cmd_upgrade_console_times_sql)
 
+    put = sub.add_parser("upgrade-templates", help="part, workload and pod template hash of the workloads on stdin")
+    put.add_argument("--out", required=True)
+    put.set_defaults(func=cmd_upgrade_templates)
+
     pua = sub.add_parser("upgrade-audit", help="build upgrade_audit for rollback.json from the load and ClickHouse results")
     pua.add_argument("--stats", default="", help="TSV rows: path and load stats JSON file")
     pua.add_argument("--sessions", default="")
     pua.add_argument("--path-sessions", default="")
     pua.add_argument("--parts-before", default="")
     pua.add_argument("--parts-after", default="")
+    pua.add_argument("--templates-before", default="")
+    pua.add_argument("--templates-after", default="")
     pua.add_argument("--part-samples", default="")
     pua.add_argument("--mcp-sessions", default="")
     pua.add_argument("--gateway-calls", default="")

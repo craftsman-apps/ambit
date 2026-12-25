@@ -625,6 +625,11 @@ with open(out, "a", encoding="utf-8") as f:
         f.write(r + "\n")
 PYPARTS
 }
+# The pod templates of the parts' workloads, as hashes. No file when kubectl fails: the audit is then not measured.
+upgrade_templates_snapshot() { # outfile
+  rm -f "$1"
+  kubectl -n "$NS" get deployments,statefulsets,daemonsets -o json 2>/dev/null | python3 test/ap9_report.py upgrade-templates --out "$1" || rm -f "$1"
+}
 # Waits until a pod list shows all five parts, every pod ready and none terminating (the old pods are gone).
 upgrade_parts_settled() { # timeout
   local end=$((SECONDS + $1)) f="$W/upgrade-parts-settle.tsv"
@@ -766,6 +771,7 @@ upgrade_audit_collect() {
   python3 test/ap9_report.py upgrade-audit --stats "$RAW/upgrade-load.tsv" --sessions "$RAW/hashes-upgrade.txt" \
     --path-sessions "$RAW/upgrade-path-sessions.tsv" --gateway-calls "$RAW/upgrade-gateway-calls.txt" --masking-ids "$RAW/upgrade-masking-ids.txt" \
     --parts-before "$RAW/upgrade-parts-before.tsv" --parts-after "$RAW/upgrade-parts-after.tsv" --part-samples "$RAW/upgrade-parts-samples.tsv" \
+    --templates-before "$RAW/upgrade-templates-before.tsv" --templates-after "$RAW/upgrade-templates-after.tsv" \
     --mcp-sessions "$RAW/upgrade-mcp-sessions.tsv" \
     --counts "$RAW/counts.tsv" --matched "$RAW/matched.tsv" --gaps "$RAW/gaps.tsv" \
     --console-actions "$RAW/upgrade-console.tsv" --console-records "$RAW/upgrade-console-records.txt" --clock "$RAW/upgrade-clock.tsv" \

@@ -162,10 +162,25 @@ text = open(".github/workflows/release-proof.yml", encoding="utf-8").read()
 job = text.split("  collect:\n", 1)[1].split("\n  attack", 1)[0]
 step = job.split("id: summary\n", 1)[1].split("\n      - name:", 1)[0]
 assert "ATTACK_CALL: ${{ needs.attack-tests.result }}" in step, step
-assert 'if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi' in step, step
+assert "ATTACK_JOIN: ${{ needs.attack-join.result }}" in step, step
 assert "attack=(--outcome attack=success)" not in step, step
 PY
 echo "ok   collect passes the real attack-tests result to proof-summary, so summary.json fails when the call fails"
+# The outcome of the attack suite: success only when the called tests and attack-join both succeeded.
+python3 -I - .github/workflows/release-proof.yml "$tmp/outcome.sh" <<'PY'
+import sys, textwrap
+t = open(sys.argv[1]).read()
+a = t.index('          attack=(--skipped "attack=packages AP6'); b = t.index("          rc=0\n", a)
+open(sys.argv[2], "w").write(textwrap.dedent(t[a:b]) + 'echo "${attack[@]}"\n')
+PY
+outcome() { env ATTACK_PLAN="$1" MEASURE_ONLY="$2" ATTACK_CALL="$3" ATTACK_JOIN="$4" bash "$tmp/outcome.sh"; }
+[ "$(outcome true false success success)" = "--outcome attack=success" ] || { echo "FAIL: both succeeded: $(outcome true false success success)"; exit 1; }
+for join in failure cancelled skipped ""; do
+  [ "$(outcome true false success "$join")" = "--outcome attack=$join" ] || { echo "FAIL: attack-join '$join' does not reach the summary: $(outcome true false success "$join")"; exit 1; }
+done
+[ "$(outcome true false failure success)" = "--outcome attack=failure" ] || { echo "FAIL: the called tests' failure is lost"; exit 1; }
+[[ "$(outcome true true success skipped)" == "--skipped attack="* ]] || { echo "FAIL: a measure-only run"; exit 1; }
+echo "ok   summary.json fails the attack suite when attack-join did not succeed"
 for bad in schema no-cases case-fail case-not-run summary-failed summary-not-run summary-key summary-sum items-empty item-failed item-not-run item-malformed wrong-commit no-ambit; do
   cp "$tmp/attack/$bad.json" "$d/attack-results.json"
   if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: attack results $bad must fail the summary"; exit 1; fi
@@ -211,6 +226,14 @@ summarize
 [ "$(limits)" = '{"candidate": {"cpu_model": "AMD EPYC", "pass": true, "paths": {"llm-key": {"first_failed_rate": 400, "last_passed_rate": 200}}, "status": "measured", "version": "0.9.0"}, "previous": {"cpu_model": "AMD EPYC", "pass": true, "paths": {"llm-key": {"first_failed_rate": 800, "last_passed_rate": 400}}, "status": "measured", "version": "0.8.3"}}' ] ||
   { echo "FAIL: load_limit"; limits; exit 1; }
 echo "ok   summary.json shows the load limit, version and processor of both releases"
+# the job summary line, with the filter of the workflow: an unknown breaking point says why
+printf '{"pass":false,"reason":"llm-key: measurement invalid at rate 1600","machine":{"cpu_model":"AMD EPYC"},"paths":{"llm-key":{"breaking_point":{"last_passed_rate":800,"first_failed_rate":null}}}}\n' > "$d/suites/stress-previous.json"
+summarize
+filter=$(python3 -I -c 'import sys; t=open(sys.argv[1]).read(); a=t.index("jq -r \x27.load_limit") + len("jq -r \x27"); print(t[a:t.index("\x27 ambit-proven/summary.json", a)])' .github/workflows/release-proof.yml)
+line=$(jq -r "$filter" "$d/summary.json")
+grep -qxF -- '- load limit (information only), previous release 0.8.3: llm-key passed 800 and failed none requests per second (AMD EPYC); not passed: llm-key: measurement invalid at rate 1600' <<<"$line" || { echo "FAIL: job summary line: $line"; exit 1; }
+grep -qxF -- '- load limit (information only), candidate release 0.9.0: llm-key passed 200 and failed 400 requests per second (AMD EPYC)' <<<"$line" || { echo "FAIL: job summary line of a passed pair: $line"; exit 1; }
+echo "ok   the job summary says why a load limit did not pass"
 echo '{"not_measured":"the load tool was killed"}' > "$d/suites/stress-previous.json"; rm "$d/suites/stress-compare.json"
 summarize || { echo "FAIL: a load limit that was not measured is not a failure"; exit 1; }
 got=$(limits)

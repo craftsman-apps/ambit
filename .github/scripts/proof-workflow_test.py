@@ -62,12 +62,12 @@ def env_of(step):
     if not m:
         return {}
     if m.group(1).startswith("{"):
-        return {k.strip(): v.strip().strip('"') for k, v in re.findall(r"([A-Z0-9_]+):\s*([^,}]+)", m.group(1))}
+        return {k.strip(): v.strip().strip('"') for k, v in re.findall(r"""([A-Z0-9_]+)["']?:\s*([^,}]+)""", m.group(1))}
     out = {}
     for line in step[m.end():].splitlines()[1:]:
         if line.startswith("          #"):
             continue
-        e = re.match(r"^          ([A-Za-z0-9_]+): (.*)$", line)
+        e = re.match(r"""^          ["']?([A-Za-z0-9_]+)["']?: (.*)$""", line)
         if not e:
             break
         out[e.group(1)] = e.group(2).strip().strip('"')
@@ -224,6 +224,7 @@ def main():
     check("dl_load" not in collect_job.split("      - name: The run fails")[-1], "the gate of collect does not read the pair of load limits")
 
     # A step or job that judges must not swallow its own failure, and every job tests the planned commit with the suites as they are.
+    check("GITHUB_ENV" not in text, "no step sets a variable for later steps: it would change a suite setting")
     check(".conclusion }}" not in text, "a result is read from steps.<id>.outcome: with continue-on-error the conclusion is always success")
     gate_step = next((s for s in steps_of(collect_job.splitlines()) if step_name(s).startswith("The run fails when")), "")
     for name, last in (("measure", steps[-1]), ("restarts", restarts[-1]), ("rollback", rollback[-1]), ("collect", gate_step)):
@@ -236,12 +237,18 @@ def main():
         check(re.search("^" + re.escape(run), where, re.M) is not None, f"a suite step does not run {run.strip()}")
     check(set(env_of(restarts[rpos["restarts"]])) == {"OUT"} and set(env_of(rollback[bpos["rollback"]])) == {"PREVIOUS", "CANDIDATE_IMAGE", "AMBIT_BIN", "OUT"},
           "the restarts and rollback suites run with their default settings")
-    check(re.findall(r"^      ([A-Z0-9_]+):", bjob.split("    steps:")[0], re.M) == ["PROOF", "RUNNER_JSON", "PREVIOUS_TAG", "OPENROUTER_KEY_FILE", "MAX_IN_FLIGHT"],
-          "the rollback job sets no other suite setting")
+    for name, more in (("measure", []), ("restarts", []), ("rollback", ["MAX_IN_FLIGHT"])):
+        header = "\n".join(block(text, f"  {name}:", None)).split("    steps:")[0]
+        env = re.split(r"\n {0,4}\S", header.partition("\n    env:\n")[2])[0]  # every name, also a quoted one
+        check(re.findall(r"^      ([^\s#][^:]*):", env, re.M) == ["PROOF", "RUNNER_JSON", "PREVIOUS_TAG", "OPENROUTER_KEY_FILE"] + more, f"the {name} job sets no other suite setting")
+    check(re.findall(r"^  ([^\s#][^:]*):", text.split("\nenv:\n")[1].split("\njobs:")[0], re.M)
+          == ["BENCH_RATES", "BENCH_RUNS", "BENCH_DURATION", "BENCH_WARMUP", "BENCH_SETTLE", "RUNNER_LABEL"], "the workflow sets no other suite setting")
+    check('stress: "${{ steps.stress.outcome }}"' in "\n".join(block(text, "  measure:", None)) and "stress=${{ steps.stress.outcome }}" in steps[-1]
+          and "        if: steps.upgrade.outcome == 'success'\n" in stress, "the result of the stress step reaches the job's verdict and collect")
     for key, value in (("M_CONTRACTS", "measure.outputs.contracts"), ("M_PODSEC", "measure.outputs.pod-security"), ("M_BENCH_PREVIOUS", "measure.outputs.bench-previous"),
                        ("M_BENCH_CANDIDATE", "measure.outputs.bench-candidate"), ("ATTACK_CALL", "attack-tests.result")):
         check(f"{key}: ${{{{ needs.{value} }}}}\n" in collect_job, f"collect takes {key} from {value}")
-    check('attack=(--outcome "attack=$ATTACK_CALL")' in collect_job and '          exit "$rc"\n      - name: The run fails' in collect_job,
+    check('          exit "$rc"\n      - name: The run fails' in collect_job,
           "the summary step uses the result of the attack call and exits with its status")
     for name in ("measure", "restarts", "rollback", "attack"):
         check(f"{name}={{0}}', steps.dl_{name}.outcome" in gate_step or f"{name}=${{{{ steps.dl_{name}.outcome }}}}" in gate_step,

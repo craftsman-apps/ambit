@@ -1,0 +1,1 @@
+- **ClickHouse 26.3.84.3** (it was 26.3.83.10), pinned by its digest: a newer patch on the 26.3 LTS line with upstream fixes. The bundled ClickHouse restarts once.

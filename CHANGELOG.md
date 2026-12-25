@@ -8,6 +8,121 @@ For upgrade steps in detail, read [docs/upgrading.md](docs/upgrading.md).
 
 Each pull request adds a file in changelog/unreleased/ (see its README); the release assembles them here.
 
+## 0.11.0 (2026-12-27)
+
+Ambit 0.11.0 is a minor release after 0.10.0. Upgrade from 0.10.0 with `ambit upgrade`.
+**Open MCP sessions end during the upgrade, and a script that approves or denies server requests through the console API
+must now send the request's `uid`.** With 0.11.0, Ambit repairs a broken connection to an MCP server that it runs from an
+image over `stdio` by itself, and a person can see their own budget.
+**Read the upgrade notes** ([Upgrading](docs/upgrading.md#to-0110-what-to-do-in-order-0110)).
+The agents, the public front door, OAuth sign-in, the injection guard and the Sessions API are still experimental.
+
+### What is new
+
+**MCP servers**
+
+- When the pod or container of a `stdio` MCP server is replaced and the server no longer answers, Ambit restarts the
+  server's ToolHive proxy by itself. Calls to that one server are cut for some seconds. Some cases still need a command
+  ([Server versions and restarts](docs/mcp-gateway.md#server-versions-and-restarts)).
+
+**Budgets**
+
+- A person who is not an admin sees their own limits, their own use and when each limit starts again on the Overview.
+  Every signed-in person can read the same with `GET /api/me/budget`.
+
+**Console and CLI**
+
+- An approval or a denial counts only for the server request that was shown.
+- `ambit upgrade` warns when a pinned console image would keep the old version running.
+
+**Sign-in**
+
+- The Gateway passes to Dex only the methods and parameters that Ambit's sign-in uses.
+
+**Upstream updates**
+
+- ToolHive 0.82.0, the ToolHive registry API v1.10.0 and ClickHouse 26.3.84.3.
+
+### Upgrade notes
+
+Run `ambit upgrade` (or `ambit upgrade --local`). It upgrades the dependency CRDs (the ToolHive CRDs 0.82.0), then
+`ambit-crds`, then `ambit`, keeps your Helm values, and lists the sections of [Upgrading](docs/upgrading.md) that apply.
+With Helm only, keep that order and use `--reset-then-reuse-values` (not `--reuse-values`).
+If you use the `ambit validate` workflow, raise its image tag to `0.11.0`.
+The short list of steps is [To 0.11.0: what to do, in order](docs/upgrading.md#to-0110-what-to-do-in-order-0110).
+
+### Verify the image signature
+
+With cosign 3 or newer:
+
+```sh
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.11.0 \
+  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.11.0 \
+  --certificate-github-workflow-repository craftsman-apps/ambit \
+  --certificate-github-workflow-trigger push \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The same command with `ghcr.io/craftsman-apps/charts/ambit:0.11.0` or `ghcr.io/craftsman-apps/charts/ambit-crds:0.11.0` verifies a chart.
+Every release file has a `.sigstore.json` file and a build provenance that `gh attestation verify` checks; see
+[Verify a download](docs/install.md#verify-a-download).
+
+### Known limits and open issues
+
+- **A client or server that accepts only an MCP version newer than 2025-11-25 does not work.**
+- **The gateway keeps no open event stream,** and `background` requests on `/v1/responses` are not supported.
+- **With `protection.enabled`, tools that ask for more input during a call are not supported yet.**
+- **If the audit database is away when a collector stops,** the records that wait in that collector are lost. The same is true up to about 45 seconds after it came back, because a failed batch waits for its next try.
+- **The person page can list too little** for agents that were connected before the upgrade to 0.10.0.
+- **Some `stdio` servers still need a restart of their proxy by hand** after their pod or container was replaced. See
+  [Server versions and restarts](docs/mcp-gateway.md#server-versions-and-restarts).
+- **ToolHive's `stdio` proxy rounds whole numbers above 2^53** in tool arguments. Send such IDs as text.
+- **MCP server proxies in one namespace can read each other's pod specs.** Run MCP servers that must not see each other in
+  separate namespaces. See [Pod Security and service accounts](docs/install.md#pod-security-and-service-accounts).
+- **Free text that an admin writes is stored as written.** The reason of a capture window and the case reference of a view
+  are not masked, and they appear in the capture records and in the audit export. Do not write personal data in them.
+- **Capture has limits.** One admin can start capture alone, and the captured person is not told. Masking is pattern-based.
+  A file that an admin downloads is outside the retention. Images, embeddings and the raw request to the model provider are
+  not captured. See [Compliance](docs/compliance.md#limits).
+- **The Sessions API and the Sessions page are experimental**, and they need the audit trail (`evidence.enabled`, on by default).
+- **Tool approval limits.** The earlier approvals of tools that a server no longer lists are kept up to 2000 approvals or
+  256 KiB of stored names and fingerprints. A tool whose definition is above 32 KiB waits until the server makes it shorter.
+  A per-person server with no reader chosen is not pinned: its tools pass without approval.
+- **The MCP guard does not see JSON-RPC errors, log and progress notifications, and sampling or elicitation requests from an
+  MCP server**; they reach the client unmasked, because agentgateway sends only successful results to the guard
+  ([agentgateway issue 4245](https://github.com/agentgateway/agentgateway/issues/4245), Ambit #333). This is why a server on
+  the front door needs the written acknowledgment.
+- **Delivery of audit records is best effort** (a record can be dropped). A connection refused before any HTTP request (no
+  PROXY protocol header, a wrong TLS name) is not recorded.
+- **MCP sessions end when an MCP server is added or removed** (agentgateway v1.8, #943). A client that follows the MCP
+  specification starts a new session.
+- **Tokens of your own identity provider** (`llm.jwt`, `mcp.jwt`) are still looked up by email for an address's current person
+  (see Upgrading, "binds each email address to one account").
+- Front door: an MCP session that is already open keeps a server that was taken off the front door until the session ends; its
+  tool calls are still refused (#401). The stop of an agent with a key has not been measured on the public gateway (#410).
+- **No hosted platform has been tested with a live account**, neither with a key nor with OAuth.
+- **Google presets:** Google's MCP servers refuse tokens of an OAuth client that is not marked "Use this client for an
+  AI-powered agent". A run of a Google preset through the console has not been done (#947). See [MCP servers and apps](docs/presets.md).
+- The monday.com, Databricks and PagerDuty presets are not offered in the console until they pass the live check again (#244).
+- winget and Scoop are available only when the maintainers have set them up; the release skips them with a notice otherwise.
+  On Windows, use `install.ps1` or npm.
+
+### All changes
+
+- **Your own budget:** a signed-in person can see their own budget, for example after a refusal with HTTP 429 (too many requests). The **Your budget** card on the Overview (for a person who is not an admin) and `GET /api/me/budget` show the person's own use of each person limit (dollars are estimates), the state of each group limit without an amount, and when each limit starts again. Calls of an agent that acts for the person count as the person; an agent that acts as itself counts as its service account. Where a counter could belong to another group or person, the use shows as not known. When the counter store was emptied inside a window, the limit says **Counted since**.
+- **Budgets page:** a group name that contains `_` could make the total of one group show as a person on another group's card ([#1259](https://github.com/craftsman-apps/ambit/issues/1259)). The page now gives each counter to the enforced Budgets first, and shows the use as not known when two enforced limits use the same counter.
+- When the pod or the container of an MCP server that runs from an image over `stdio` is replaced, Ambit now sees it, tests the server, and restarts the server's ToolHive proxy (the part in front of the server that passes calls to it) by itself if the server no longer answers. Calls to that one server are cut for some seconds, and clients open a new session. The `Server` shows the restart in the condition `ProxyRestarted`. After 3 restarts without a good read of the tools it shows `Ready=False`, reason `ProxyRestartsStopped`. When ToolHive has not made a restart after 2 minutes and the tools cannot be read, it shows `Ready=False`, reason `ProxyNotRestarted`.
+- The `ambit-controller` Role has one new right: `get`, `list` and `watch` on pods in the release namespace.
+- The Gateway passes to Dex only the methods and parameters that Ambit's sign-in uses. A request with another method, an unknown or undecodable parameter name or an address longer than the limit is refused by the Gateway and does not reach Dex; a normal sign-in is unchanged. `docs/upgrading.md` says how to see a refusal.
+- **Approve and deny need the request's `uid`** (unique ID). The console sends the `uid` of the server request that was shown and the API requires it, so a decision is refused when the request was replaced, and an open page turns off Approve and Deny until the new request is shown. A `Server` and a GitOps pull request carry the request's `uid`, so that the result can be found when the answer of an approval is lost.
+- Console: the person page, and the access rules list after you save a rule with a new server, say that agents can use a server only when their own scope (the list of what the agent may use) names it. The person page links to the person's agents.
+- Console: a model base URL with a user name or password is refused when a model is added, and the page of a model that has one, also in an additional endpoint, says what to change.
+- CLI: `ambit upgrade` warns before the question when `console.image.tag` differs from the new version, and ends with a warning when the Ambit Deployments still run another image or when the images could not be checked. A mirror with the right tag, an image named by digest and a tag followed by a digest give no warning.
+- **ToolHive 0.82.0** (operator, proxy runner, vMCP and CRDs) and the **ToolHive registry API v1.10.0**. The proxy of every image MCP server restarts once and open MCP sessions end; the `VirtualMCPServer` and `MCPExternalAuthConfig` CRDs gain the optional field `upstreamProviders[].displayName`.
+- **ClickHouse 26.3.84.3** (it was 26.3.83.10), pinned by its digest: a newer patch on the 26.3 LTS (long-term support) line with upstream fixes. The bundled ClickHouse restarts once.
+- Docs: the limits and steps from the 0.10.0 security advisories now appear in the budgets, console, request-an-app, upgrading, alerts and install pages.
+- Build: updated Go modules (ClickHouse client v2.53.0, OpenTelemetry OTLP protos v1.12.0, google/jsonschema-go v0.4.4) and web packages (@tanstack/react-query 5.108.9, @tanstack/react-table 9.3.3, @playwright/test 1.66.1, Vite 8.4.5).
+
 ## 0.10.0 (2026-12-24)
 
 Ambit 0.10.0 is a minor release after 0.9.0. Upgrade from 0.9.0 with `ambit upgrade`.

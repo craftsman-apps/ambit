@@ -122,7 +122,7 @@ export default function HomeSections(): ReactNode {
                 Which models and tools may each team use?
               </h3>
               <p>
-                Rules from your company groups, and daily budgets. When a request needs approval, a different person must approve it; nobody approves their own request. An admin can still add a server directly.
+                Rules from your company groups, and budgets per day, week or month. When a request needs approval, a different person must approve it; nobody approves their own request. An admin can still add a server directly.
               </p>
               <span className="ft"><Link className="go" to="/access">Models, tools and budgets</Link></span>
             </article>

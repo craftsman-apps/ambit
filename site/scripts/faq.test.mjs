@@ -1,11 +1,14 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
-import {GROUPS, ITEMS, faqJsonLd, parts, plain} from '../src/data/faq.ts';
+import {faqGroups, faqJsonLd, parts, plain} from '../src/data/faq.ts';
 
 // The FAQ text and the FAQPage structured data come from one list (site/src/data/faq.ts). These tests keep the rules of the
 // audit (section 4.4): a claim keeps its condition in the same sentence, a claim about another product has a source and a date,
 // and nothing says "compliant" or "certified".
+const PROVEN = {version: '0.10.0', modelMs: {min: 1.0, max: 1.4}, mcpMs: {min: 3.7, max: 4.2}};
+const GROUPS = faqGroups(PROVEN);
+const ITEMS = GROUPS.flatMap((g) => g.items);
 const text = (i) => [i.q, ...i.a].join('\n');
 
 test('every question ends with ?, ids are unique, and ', () => {
@@ -16,7 +19,7 @@ test('every question ends with ?, ids are unique, and ', () => {
 });
 
 test('the structured data has one Question for each item and the same text as the page, without marks', () => {
-  const ld = faqJsonLd('https://ambitproject.dev');
+  const ld = faqJsonLd('https://ambitproject.dev', PROVEN);
   assert.equal(ld['@type'], 'FAQPage');
   assert.equal(ld.mainEntity.length, ITEMS.length);
   ITEMS.forEach((i, n) => {

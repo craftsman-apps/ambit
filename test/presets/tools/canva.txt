@@ -1,4 +1,5 @@
 comment-on-design
+confirm-video-upload-rights
 copy-design
 create-brand-template-draft
 create-design

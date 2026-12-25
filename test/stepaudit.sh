@@ -17,7 +17,8 @@
 #   AUDIT_STEPS             "0", "1" (steps 1-8) or "0 1" (default)
 #   BASE                    the console as the host reaches it: http://console.localtest.me:<the cluster's own host port> (see test/lib.sh)
 #   MCP, KEYCLOAK           the gateway's MCP URL and Keycloak as the host reaches them (defaults: the port of BASE)
-#   AMBIT_PREVIOUS_VERSION  the release to upgrade from (default 0.1.0)
+#   AMBIT_PREVIOUS_VERSION  the release that step 0 upgrades from (default 0.1.0). Step 0 starts only from a release
+#                           whose chart owns ambit-access-log, which is 0.1.0 alone; for a later one set AUDIT_STEPS=1.
 #   AMBIT_LLM_URL           the gateway as the host reaches it (default: the port of BASE)
 #   AMBIT_EXTRA_VALUES      extra values for this checkout's chart (e.g. another image tag)
 set -euo pipefail
@@ -56,6 +57,11 @@ wait_controller_policy() {
 
 want() { [[ " ${AUDIT_STEPS:-0 1} " == *" $1 "* ]]; }
 if want 0; then
+# Step 0 tests the move of ambit-access-log from the chart to the controller. Stop before anything in the cluster
+# changes when the previous release has made that move already.
+git rev-parse -q --verify "v$PREV^{commit}" >/dev/null || fail "0 this checkout has no tag v$PREV (AMBIT_PREVIOUS_VERSION)"
+git grep -q 'name: ambit-access-log$' "v$PREV" -- charts/ambit/templates ||
+  fail "0 step 0 cannot start from release $PREV: its controller already owns ambit-access-log. Step 0 starts only from a release whose chart owns that policy (0.1.0, the default). With a later release, run steps 1-9 alone: AUDIT_STEPS=1."
 # 0a · the previous release, with its own chart's access-log policy (third-party CRDs and ambit-crds of this
 #      checkout: they only add fields).
 kubectl apply --server-side --force-conflicts -f deploy/crds/ >/dev/null

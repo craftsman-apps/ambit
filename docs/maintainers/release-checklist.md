@@ -6,7 +6,8 @@ result here (spec of the CLI, section 9.3).
 
 1. Build the candidate: `goreleaser release --snapshot --clean`, or download the archives of the release candidate.
 2. macOS (Docker Desktop or OrbStack), with no cluster named `ambit-rc`:
-   - `ambit local up --name ambit-rc --port 18080 --https-port 18443 --no-key --chart-dir charts` (a snapshot) or without `--chart-dir` (a tagged candidate): seven `✓` lines and the summary.
+   - `ambit local up --name ambit-rc --port 18080 --https-port 18443 --no-key --chart-dir charts` (a snapshot) or without `--chart-dir` (a tagged candidate): nine `✓` lines and the summary.
+   - The summary prints the password only to a terminal. When the output is piped or captured, it says `Password: not shown`: run `ambit local password --name ambit-rc`, or in a script `test/adminpw.sh ambit-system kind-ambit-rc`.
    - Open the console address from the summary, sign in, find the test call in Audit.
    - `ambit local down --name ambit-rc --yes`: `✓ Deleted kind cluster ambit-rc`.
    - For a tagged candidate, also `brew install craftsman-apps/tap/ambit` and `ambit version` (the formula installs and the binary runs without a warning), then `brew uninstall ambit`.
@@ -16,6 +17,7 @@ result here (spec of the CLI, section 9.3).
 | Date | Version | System | Docker | Result |
 |---|---|---|---|---|
 | 2026-11-24 | 0.5.0 candidate (dev build of 9087b0a, `--chart-dir`) | macOS 27.0, arm64 | Docker 29.6.1 | Pass: `local up` seven `✓` steps and the summary in 114 s, sign-in and the test call in Audit, `local down` deleted the cluster. Homebrew not checked (no `brew install` in this run). Windows: not run, no Windows machine. |
+| 2026-12-25 | 0.11.0 candidate (dev build of c7529c15, `--chart-dir`, with the branch image through `--dev-load-archive` and `--dev-values`) | macOS 27.0, arm64 | Docker 29.6.1 | Pass: `local up` nine `✓` lines and the summary in 115 s, sign-in and the test call in Audit (API), `local down` deleted the cluster. Homebrew not checked (no `brew install` in this run). Windows: not run, no Windows machine. |
 
 ## Release order
 

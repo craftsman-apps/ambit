@@ -18,8 +18,9 @@ name: release-proof
 #   - restarts: the previous release, `ambit upgrade`, then test/restarts.sh on the upgraded candidate.
 #   - rollback: test/rollback.sh on a fresh cluster, and the upload of its verdict; then, for information, test/stress.sh
 #     for the candidate and for the previous release on this one machine (suites/stress-compare.json and
-#     suites/stress-previous.json, artifact proof-load-limit). The pair never fails the run. It starts from fresh clusters,
-#     so it is not comparable with suites/stress.json.
+#     suites/stress-previous.json, artifact proof-load-limit). A load limit that cannot be measured never fails the run; a
+#     runner that is lost during the pair does, and then "re-run failed jobs" is needed. The pair starts from fresh
+#     clusters, so it is not comparable with suites/stress.json.
 #   Each job uploads its own files and then fails when one of its suites failed, so that "rerun failed jobs" repeats only
 #   that job. A pass=false is always investigated first; a rerun without a finding is only for a GitHub machine problem.
 #     With measure_only (a dispatch only) the run does only plan, measure, restarts, rollback and collect, under the name
@@ -394,8 +395,9 @@ jobs:
 
   # Rollback to the previous release, and after its verdict is uploaded, the pair of load limits: test/stress.sh of the
   # candidate and of the previous release on this one machine, with the same settings, each on a fresh cluster. About 40
-  # minutes, the shortest of the three jobs with a cluster: that is why the pair is here. The pair is information only, so none
-  # of its steps can fail the job, and it has its own artifact. The check of the candidate's breaking point is in the job
+  # minutes, the shortest of the three jobs with a cluster: that is why the pair is here. The pair is information only: none of
+  # its steps can fail the job, and it has its own artifact. A runner that is lost during the pair, or the time limit of the
+  # job, still ends the job red. The check of the candidate's breaking point is in the job
   # measure; the pair starts from fresh clusters, so its numbers are not comparable with suites/stress.json.
   rollback:
     needs: plan
@@ -657,13 +659,19 @@ jobs:
           M_BENCH_CANDIDATE: ${{ needs.measure.outputs.bench-candidate }}
           ATTACK_PLAN: ${{ needs.plan.outputs.attack }}
           ATTACK_CALL: ${{ needs.attack-tests.result }}
+          ATTACK_JOIN: ${{ needs.attack-join.result }}
         run: |
           # The report is the attack gate: proof-summary reads attack-results.json and fails on any failed case or item,
           # or on not_run cases/items without an owner-approved not_run reason. A missing report fails the same way.
           # The job result of the call of ci.yml also counts: summary.json cannot say attack passed when attack-tests
-          # failed (for example a step after the last recorded case), so its real result is passed, not success.
+          # failed (for example a step after the last recorded case), so its real result is passed, not success. The same for
+          # attack-join: it can fail after it uploaded a report that passes.
           attack=(--skipped "attack=packages AP6 and AP7 are not in this commit")
-          if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi
+          if [ "$ATTACK_PLAN" = true ]; then
+            result=$ATTACK_CALL
+            if [ "$result" = success ]; then result=$ATTACK_JOIN; fi
+            attack=(--outcome "attack=$result")
+          fi
           # last: an older candidate's plan script does not know measure_only and may say attack=true, but the attack jobs did not run
           if [ "$MEASURE_ONLY" = true ]; then attack=(--skipped "attack=a measure-only run: the attack tests were not started"); fi
           rc=0
@@ -676,7 +684,7 @@ jobs:
             jq -r '"Measured on a GitHub-hosted runner (" + .label + ")\n" + (.suites | to_entries | map("- " + .key + ": " + .value.status + (if .value.reason != "" then " (" + .value.reason + ")" else "" end)) | join("\n"))' ambit-proven/summary.json >> "$GITHUB_STEP_SUMMARY"
             jq -r '.load_limit | to_entries[] | "- load limit (information only), " + .key + " release " + .value.version + ": " + (if .value.status != "measured" then "not measured (" + .value.reason + ")"
               else (.value.paths | to_entries | map(.key + " passed " + (.value.last_passed_rate // "none" | tostring) + " and failed " + (.value.first_failed_rate // "none" | tostring) + " requests per second") | join("; "))
-                + " (" + .value.cpu_model + ")" end)' ambit-proven/summary.json >> "$GITHUB_STEP_SUMMARY"
+                + " (" + .value.cpu_model + ")" + (if .value.pass then "" else "; not passed: " + .value.reason end) end)' ambit-proven/summary.json >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$rc"
       - name: The run fails when a suite failed, a job did not succeed or a file is missing

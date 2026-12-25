@@ -102,7 +102,8 @@ ci-scripts-test:
 	@set -e; \
 	if ! ls charts/ambit/charts/*.tgz >/dev/null 2>&1; then $(MAKE) deps; fi; \
 	for t in .github/scripts/*_test.sh test/*_test.sh hack/precheck_test.sh hack/queue-pr_test.sh hack/wait-pr_test.sh; do echo "== $$t"; "$$t"; done; \
-	echo "== test/oauthtest/refusal_test.py"; python3 test/oauthtest/refusal_test.py
+	echo "== test/oauthtest/refusal_test.py"; python3 test/oauthtest/refusal_test.py; \
+	echo "== test/oauthtest/person_test.py"; python3 test/oauthtest/person_test.py
 
 envtest-assets:
 	@go run $(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path

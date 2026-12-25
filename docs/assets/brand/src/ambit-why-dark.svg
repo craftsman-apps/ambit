@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 410" role="img" aria-label="Without Ambit: User01, User04 and User02 share one team API key and call models directly, an AI agent reaches work apps through a shared service account, User02's key still works after they left, there is no record and the cost appears on next month's bill. With Ambit: everyone passes the Ambit gateway, which checks who they are, what they may use and their daily limit, records every call, and refuses User02.">
-  <title>Why Ambit: without it, people share one key and nobody can say who did what; with it, every call is checked, limited and recorded.</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 432" role="img" aria-label="Without Ambit: User01, User04 and User02 share one team API key and call models directly, an AI agent reaches work apps through a shared service account, User02's key still works after they left, there is no record and the cost appears on next month's bill. With Ambit: everyone passes the Ambit gateway, which checks who they are and what they may use. The agent has its own key, an owner and a list of allowed tools. Optional budgets limit each team and person per day, week or month. With audit on (default), every call is recorded, refusals too; delivery is best effort. User02's access stops within seconds of the SCIM deactivation. You can stop one agent (experimental).">
+  <title>Why Ambit: without it, people share one key and nobody can say who did what; with it, each call is checked against rules, and recorded when audit is on.</title>
   <style>
 text{font-family:'IBM Plex Sans, -apple-system, Segoe UI, Helvetica, Arial, sans-serif';fill:#E6EDF3}
 .t{font-size:14px;font-weight:600}
@@ -52,7 +52,7 @@ text{font-family:'IBM Plex Sans, -apple-system, Segoe UI, Helvetica, Arial, sans
   <text class="s" x="16" y="390">✕  User02's access ends only when someone rotates the key</text>
 
   <!-- divider between halves -->
-  <path class="div" d="M480 16V400"/>
+  <path class="div" d="M480 16V422"/>
 
   <!-- ========== WITH ========== -->
   <text class="m" x="500" y="22">WITH AMBIT</text>
@@ -60,22 +60,23 @@ text{font-family:'IBM Plex Sans, -apple-system, Segoe UI, Helvetica, Arial, sans
   <rect class="box" x="500" y="44" width="132" height="44" rx="4"/><text class="t" x="512" y="64">User01</text><text class="s" x="512" y="80">engineering</text>
   <rect class="box" x="500" y="104" width="132" height="44" rx="4"/><text class="t" x="512" y="124">User04</text><text class="s" x="512" y="140">sales</text>
   <rect class="box" x="500" y="164" width="132" height="44" rx="4"/><text class="t" x="512" y="184">User02</text><text class="s" x="512" y="200">left last month</text>
-  <rect class="box" x="500" y="244" width="132" height="44" rx="4"/><text class="t" x="512" y="264">AI agent</text><text class="s" x="512" y="280">User01's personal key</text>
+  <rect class="box" x="500" y="240" width="132" height="62" rx="4"/><text class="t" x="512" y="260">AI agent</text><text class="s" x="512" y="277">own key</text><text class="s" x="512" y="293">owner: User01</text>
 
   <!-- gateway with the three checks, in order -->
   <rect class="gw" x="658" y="36" width="160" height="266" rx="4"/>
   <text class="m" x="670" y="56">AMBIT</text>
-  <rect class="box" x="668" y="66" width="140" height="56" rx="4"/>
-  <text class="t" x="679" y="88">Who may use what</text>
-  <text class="s" x="679" y="108">engineering → Sonnet</text>
-  <rect class="box" x="668" y="148" width="140" height="56" rx="4"/>
-  <text class="t" x="679" y="170">Spending limit</text>
-  <text class="s" x="679" y="190">$12.40 of $50 today</text>
-  <rect class="box" x="668" y="230" width="140" height="56" rx="4"/>
-  <text class="t" x="679" y="252">Audit record</text>
-  <text class="s" x="679" y="272">who, what, when, cost</text>
-  <path class="req" d="M738 122V146" marker-end="url(#MB)"/>
-  <path class="req" d="M738 204V228" marker-end="url(#MB)"/>
+  <rect class="box" x="668" y="64" width="140" height="72" rx="4"/>
+  <text class="t" x="679" y="86">Who may use what</text>
+  <text class="s" x="679" y="106">engineering → Sonnet</text>
+  <text class="s" x="679" y="124">agent → allowed tools</text>
+  <rect class="box" x="668" y="156" width="140" height="56" rx="4"/>
+  <text class="t" x="679" y="178">Spending limit</text>
+  <text class="s" x="679" y="198">$12.40 of $50 today</text>
+  <rect class="box" x="668" y="236" width="140" height="56" rx="4"/>
+  <text class="t" x="679" y="258">Audit record</text>
+  <text class="s" x="679" y="278">who, what, when, cost</text>
+  <path class="req" d="M738 136V154" marker-end="url(#MB)"/>
+  <path class="req" d="M738 212V234" marker-end="url(#MB)"/>
 
   <!-- callers join one line, then one arrow into the first check -->
   <path class="req" d="M632 66H650"/>
@@ -85,8 +86,8 @@ text{font-family:'IBM Plex Sans, -apple-system, Segoe UI, Helvetica, Arial, sans
   <path class="req" d="M650 94H666" marker-end="url(#MB)"/>
   <path class="bad" d="M632 186H634"/>
   <path class="bad" d="M635 181l9 10M644 181l-9 10"/>
-  <text class="lx" x="512" y="222">refused at</text>
-  <text class="lx" x="512" y="236">the first check</text>
+  <text class="lx" x="512" y="220">refused at</text>
+  <text class="lx" x="512" y="233">the first check</text>
 
   <!-- one line out of the audit record, split to both destinations -->
   <rect class="box" x="862" y="98" width="88" height="56" rx="4"/><text class="t" x="870" y="120">AI models</text><text class="s" x="870" y="138">per team</text>
@@ -95,7 +96,8 @@ text{font-family:'IBM Plex Sans, -apple-system, Segoe UI, Helvetica, Arial, sans
   <path class="req" d="M836 258V126H860" marker-end="url(#MB)"/>
 
   <path class="div" d="M500 322H944"/>
-  <text class="s" x="500" y="346">✓  Every call is recorded, denied calls included</text>
-  <text class="s" x="500" y="368">✓  Daily limits per team and per person</text>
-  <text class="s" x="500" y="390">✓  User02 was refused the moment the account was disabled</text>
+  <text class="s" x="500" y="346">✓  With audit on (default), every call is recorded, refusals too; best effort</text>
+  <text class="s" x="500" y="368">✓  Optional limits per team and per person: day, week or month</text>
+  <text class="s" x="500" y="390">✓  User02's access stops within seconds of the SCIM deactivation</text>
+  <text class="s" x="500" y="412">✓  You can stop one agent (experimental)</text>
 </svg>

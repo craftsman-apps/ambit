@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 490" role="img" aria-label="Request path: clients call one Ambit gateway, built on agentgateway, which checks the caller and their access, asks the budget service, guard, token broker and router as needed, then forwards to AI models or MCP servers and sends audit records through the OpenTelemetry Collector to ClickHouse. Setup: your identity provider signs people in through Dex and reports leavers to the console by SCIM; admins use the console, which stores Ambit objects; ambit-controller turns them into gateway configuration.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 490" role="img" aria-label="Request path: people, coding agents and bots on hosted platforms (experimental, through the front door) call the Ambit gateway, built on agentgateway, which checks the caller and their access, asks the budget service (optional), guard (optional), token broker and router when needed, then forwards to AI models or MCP servers and sends audit records through the OpenTelemetry Collector to ClickHouse. Setup: your identity provider signs people in through Dex and reports leavers to the console by SCIM; admins use the console, which stores Ambit objects; ambit-controller turns them into gateway configuration.">
   <title>Ambit architecture: requests pass one gateway to AI models and MCP servers; admins and your identity provider set it up through the console.</title>
   <style>
 text{font-family:'IBM Plex Sans, -apple-system, Segoe UI, Helvetica, Arial, sans-serif';fill:#E6EDF3}
@@ -22,21 +22,25 @@ text{font-family:'IBM Plex Sans, -apple-system, Segoe UI, Helvetica, Arial, sans
   
 
   <!-- clients -->
-  <rect class="box" x="16" y="58" width="160" height="62" rx="4"/>
-  <text class="t" x="30" y="83">Clients</text>
-  <text class="s" x="30" y="103">Claude Code, Cursor, SDKs</text>
+  <rect class="box" x="16" y="58" width="160" height="134" rx="4"/>
+  <text class="t" x="30" y="83">Callers</text>
+  <text class="s" x="30" y="103">People</text>
+  <text class="s" x="30" y="121">Coding agents</text>
+  <text class="s" x="30" y="139">Bots on hosted platforms</text>
+  <text class="l" x="30" y="157">experimental, through</text>
+  <text class="l" x="30" y="173">the public front door</text>
 
   <!-- gateway -->
   <rect class="gw" x="216" y="36" width="392" height="238" rx="4"/>
   <text class="t" x="232" y="62">Ambit gateway</text>
   <text class="s" x="338" y="62">agentgateway · /v1 models · /mcp</text>
-  <text class="s" x="232" y="88">Checks who is calling (token or personal API key)</text>
+  <text class="s" x="232" y="88">Checks who is calling (token or API key)</text>
   <text class="s" x="232" y="106">and what they may use (access rules)</text>
-  <text class="m" x="232" y="134">ASKS ON EACH REQUEST</text>
+  <text class="m" x="232" y="134">ASKS WHEN NEEDED</text>
   <rect class="box" x="232" y="144" width="180" height="52" rx="4"/>
-  <text class="t" x="244" y="166">Budgets</text><text class="s" x="244" y="184">ratelimit service + Valkey</text>
+  <text class="t" x="244" y="166">Budgets</text><text class="s" x="244" y="184">optional: ratelimit + Valkey</text>
   <rect class="box" x="420" y="144" width="172" height="52" rx="4"/>
-  <text class="t" x="432" y="166">Guard</text><text class="s" x="432" y="184">MCP tool checks, masking</text>
+  <text class="t" x="432" y="166">Guard</text><text class="s" x="432" y="184">optional: tools, masking</text>
   <rect class="box" x="232" y="204" width="180" height="52" rx="4"/>
   <text class="t" x="244" y="226">Token broker</text><text class="s" x="244" y="244">each person's app tokens</text>
   <rect class="box" x="420" y="204" width="172" height="52" rx="4"/>
@@ -78,9 +82,9 @@ text{font-family:'IBM Plex Sans, -apple-system, Segoe UI, Helvetica, Arial, sans
   <text class="t" x="402" y="369">Ambit console</text>
   <text class="s" x="402" y="389">admin UI, API, SCIM</text>
   <rect class="box" x="588" y="344" width="172" height="62" rx="4"/>
-  <text class="t" x="602" y="369">Ambit objects</text>
-  <text class="s" x="602" y="389">Model, AccessRule, Server,</text>
-  <text class="s" x="602" y="403">Budget (Kubernetes)</text>
+  <text class="t" x="602" y="366">Ambit objects</text>
+  <text class="s" x="602" y="384">Model, AccessRule, Server,</text>
+  <text class="s" x="602" y="398">Budget (Kubernetes)</text>
   <rect class="box" x="800" y="344" width="144" height="62" rx="4"/>
   <text class="t" x="814" y="369">ambit-controller</text>
   <text class="s" x="814" y="389">builds gateway config</text>

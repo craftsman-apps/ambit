@@ -31,14 +31,14 @@ These have the current headline:
 - `site/src/pages/index.tsx`: `TITLE` and `DESCRIPTION` (the page title and description, `twitter:*`), and `DEFINITION` (the `description` in the structured data, made of sentences on the page); `site/src/components/home/HomeSections.tsx`: the `h1`, the lines under it (`p.oss`, `p.sub`) and `p.flow-cap`.
 - `site/static/llms.txt`: the summary (the line that starts with ">").
 - The GitHub repository description: `gh repo edit craftsman-apps/ambit --description "<text>"`.
-
-These still have the old headline "The enterprise control proxy for AI agents" (remove a place from this list when you change it):
-
-- `docs/index.md`: the `title`, the `description`, the first line and the first paragraph (the definition sentence).
+- `docs/index.md`: the `title`, the `description`, the lines under the first heading, and the first paragraph under "What Ambit is" (the definition sentence).
 - `site/src/data/faq.ts`: the answer to "What is Ambit?" (the definition sentence).
 - `docs/assets/brand/ambit-social.svg`, and the PNG made from it: `docs/assets/brand/ambit-social.png` and `site/static/img/ambit-social.png` (same file).
   To make the PNG, open the SVG in Chrome at 1280 × 640 with Hanken Grotesk 600 and Martian Mono 400 loaded
   (`site/node_modules/@fontsource/*/files/*-latin-*-normal.woff2`) and take a screenshot; without those fonts the text
   falls back to a system font.
+
+These still have the old headline "The enterprise control proxy for AI agents" (they change in the 0.11.0 release pull request; remove a place from this list when you change it):
+
 - `charts/ambit/Chart.yaml`: `description`.
 - `scripts/npm/publish.mjs`, `scripts/homebrew/formula.mjs`, `scripts/scoop/manifest.mjs` (and its test), `scripts/winget/manifest.mjs`: the package descriptions.

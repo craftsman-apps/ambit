@@ -114,7 +114,16 @@ If you installed with `helm` alone, or lost the password, make a new one: `ambit
 
 ### What of Dex is reachable
 
-On the console host, only the Dex paths that people and the CLI use are routed: `/dex/auth` and `/dex/callback` (the sign-in and the answer of your identity provider), `/dex/approval`, `/dex/static` and `/dex/theme` (the pages), `/dex/.well-known/openid-configuration` and `/dex/keys` (the discovery document and the signing keys), and `POST /dex/token`. Every other path under `/dex/`, for example `/dex/userinfo`, `/dex/token/introspect` and the device flow, answers 404. The `Range` header is removed from the requests to Dex.
+On the console host, the Gateway passes to Dex only the methods and parameters that Ambit's sign-in uses. The routed Dex paths and their methods are:
+
+- `/dex/auth` and `/dex/auth/<connector>`: GET and HEAD.
+- `/dex/auth/<connector>/login` (the password form): GET, HEAD and POST.
+- `/dex/callback` and `/dex/callback/<connector>` (the answer of your identity provider, including a SAML POST): GET and POST.
+- `/dex/approval`: GET and POST.
+- `/dex/token`: POST.
+- `/dex/static`, `/dex/theme`, `/dex/keys` and `/dex/.well-known/openid-configuration`: GET and HEAD.
+
+On `/dex/auth` and below, only these parameter names are passed, in the address and in a form body: `back`, `client_id`, `code_challenge`, `code_challenge_method`, `connector_id`, `hmac`, `login`, `max_age`, `nonce`, `password`, `prompt`, `redirect_uri`, `remember_me`, `req`, `response_type`, `scope`, `state`. A name is compared after form decoding (a percent-encoded name counts as its decoded name); a name that cannot be decoded is refused. A POST under `/dex/auth` passes only on `/dex/auth/<connector>/login` with one connector segment; any other POST under `/dex/auth` answers 403 from the Gateway. The path and query of a request to a Dex path may be at most 2048 bytes, and for `/dex/callback` at most 8192 bytes; a form body of the password form may be at most 8192 bytes. A request the Gateway refuses gets `403` (a parameter name or the address length) or `404` (a method or path that is not passed to Dex) and does not reach Dex. Every other path under `/dex/`, for example `/dex/userinfo`, `/dex/token/introspect` and the device flow, answers 404. The `Range` header is removed from the requests to Dex.
 
 Dex accepts only the grants Ambit uses: the authorization code and refresh grants and, with local accounts and `llm.jwt.dex` or `mcp.jwt.dex`, the password grant. Token exchange and the device code grant are off.
 

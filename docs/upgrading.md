@@ -77,6 +77,12 @@ Checked on 2026-12-16 with `helm template` (Helm 4.3.0): the chart of v0.8.2 wit
 
 The same holds for every other value that the old chart set and the new chart changed: for example `evidence.enabled` (a value that the old chart set to `false`), ClickHouse and collector images and limits, and the agentgateway namespaces. If you must use `--reuse-values`, add `--set` for each value that you want to move.
 
+### A pinned console image
+
+If your values set `console.image.tag` to a version other than the one you upgrade to, `ambit upgrade` names the tag and the new version before it asks `Upgrade? [y/N]`. Set `console.image.tag` to the new version in your values file and pass it with `-f` (with `--reuse-values` to keep the other stored values), or with Helm: `--reset-then-reuse-values --set console.image.tag=<version>`. With `--yes` or no terminal it prints the warning and goes on. With `<new tag>@<old digest>` the digest decides which image runs.
+
+After the upgrade, `ambit upgrade` reads the containers of the Ambit Deployments and ends with a warning instead of a success when they do not run the new image, or when the images were not checked (the stored values could not be read, the Deployments could not be listed, or no container runs the console image repository). A mirror with the right tag, an image named by digest and a tag followed by a digest give no warning.
+
 ## What you see while an upgrade runs
 
 Measured on a kind cluster for the move of ToolHive from 0.79.1 to 0.80.0 with `helm upgrade --wait`, in three upgrades. In each, one model call, one MCP `initialize` and one MCP `tools/call` ran every second through the upgrade, the test steps and the rollback (1,926 calls in all). In one of them, 8 more `initialize` requests ran every second (2,146). Other moves are described in their own sections below.
@@ -116,6 +122,22 @@ Without `--reuse-values`, `-f` replaces all values: your other settings would go
 the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard` runs. To turn it off again, put
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
+
+## To the release where approve and deny need the request UID (0.11.0)
+
+- **`POST /api/server-requests/{name}/approve` and `POST /api/server-requests/{name}/deny` need `uid` in the body.** Read the request first and send the `uid` that `GET /api/server-requests` gives for it, after you read it. A request without `uid` gets 400. A request whose `uid` is not the one of the request that now has this name gets 409. In both cases nothing is decided. A script that approves or denies must send `uid`.
+- **Load open console tabs again** after the upgrade. A page from before the upgrade does not send `uid`, so its Approve and Deny are refused.
+- **A model base URL with a user name or password** (`https://name:secret@host/v1`) is now refused when a model is added in the console. A Model from kubectl or Git is not refused. The page of a Model with such an address, also in `additionalEndpoints`, says what to change, and the Model keeps working. The command below prints the namespace and the name of each such Model, not the address:
+
+```sh
+kubectl get models.ambitproject.dev -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{" "}{.spec.baseURL}{" "}{.spec.additionalEndpoints[*].baseURL}{"\n"}{end}' | grep -E '://[^/?# ]*@' | cut -d' ' -f1
+```
+
+  Change the address of each one to an address without them, and replace the password at the provider, because it was stored in the cluster (and in Git with GitOps).
+
+## To the release where the Gateway passes to Dex only what the sign-in uses (0.11.0)
+
+- **The Gateway passes to Dex only the methods and parameters that Ambit's sign-in uses.** Nothing to do for the console, the CLI and the sign-in through your identity provider: the local account and every configured connector sign in as before. If your own client signs in through Ambit's Dex and sends a method or a parameter that Ambit's sign-in does not use, an address longer than the limit (2048 bytes on `/dex/auth` and the other Dex paths, 8192 bytes on `/dex/callback`), or a password-form body longer than 8192 bytes, the Gateway refuses the request before it reaches Dex: `403` for a parameter name that is not in the list, a name that cannot be decoded, the address length, a password-form body over 8192 bytes, or a POST under `/dex/auth` that is not the password form path; `404` for a method or path that is not passed to Dex. To see a refusal, look at the answer: it is the Gateway's own `403` or `404`, and the Gateway pod log (`kubectl -n <namespace> logs -l gateway.networking.k8s.io/gateway-name=ambit`) has the line for the request with that status; Dex's log (`kubectl -n <namespace> logs deploy/ambit-dex`) has no entry for it. The methods, paths and parameter names are in [What of Dex is reachable](install.md#what-of-dex-is-reachable).
 
 ## To the release with ClickHouse 26.3.84.3 (0.11.0)
 

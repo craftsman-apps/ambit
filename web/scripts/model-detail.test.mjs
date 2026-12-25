@@ -45,6 +45,14 @@ test("modelProblems: a ready model has none; a degraded one says why", () => {
   assert.deepEqual(modelProblems({ ready: "False", message: "key rejected" }), ["Degraded: key rejected"]);
   assert.deepEqual(modelProblems({ ready: "False", message: "" }), ["Degraded: the model is not ready"]);
 });
+test("modelProblems: credentials in the base URL or an additional endpoint say what to change", () => {
+  const notice = "A base URL contains a user name or password";
+  const one = (m) => modelProblems(m).filter((p) => p.includes(notice));
+  assert.equal(one({ ready: "True", baseURL: "https://***@vllm.example/v1" }).length, 1);
+  assert.equal(one({ ready: "True", additionalBaseURLs: ["http://plain.example/v1", "https://***@vllm2.example/v1"] }).length, 1);
+  assert.match(one({ ready: "True", additionalBaseURLs: ["https://***@vllm2.example/v1"] })[0], /spec\.additionalEndpoints\[\]\.baseURL/);
+  assert.deepEqual(one({ ready: "True", baseURL: "https://vllm.example/v1", additionalBaseURLs: ["http://plain.example/v1"] }), []);
+});
 test("modelSnippet quotes an address with shell characters", () => {
   assert.match(modelSnippet("http://h/$(id)", "m"), /'http:\/\/h\/\$\(id\)\/v1\/chat\/completions'/);
 });

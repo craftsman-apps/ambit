@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { PersonLink } from "@/components/person-link";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -14,6 +14,10 @@ import { hostOf } from "@/lib/server-detail";
 import { showHidden } from "@/lib/tool-diff";
 import { ServerQuickLook } from "@/routes/server-detail";
 import { WithdrawButton } from "@/routes/server-new";
+
+// Each request as a card first showed it. Outside the page: the person can leave it inside the console and come back. A
+// page load empties it, and sign-out, sign-in and a change of person all load the page (lib/session.ts).
+const shownRequests = new Map<string, RequestView>();
 
 const th = "px-3 py-2.5 text-left font-mono text-label font-medium uppercase tracking-[.1em] text-muted";
 const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-body outline-none focus:border-accent";
@@ -137,17 +141,27 @@ function ServerRow({ s, ql, admin }: { s: ServerView; ql: ReturnType<typeof useQ
   );
 }
 
-function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDecide: boolean }) {
+function PendingCard({ q: latest, me, canDecide }: { q: RequestView; me: string; canDecide: boolean }) {
+  // The list is read again while the page is open, and a request can be replaced under the same name. The card keeps
+  // showing the one that the person read, and decides nothing, until they ask for the new one (#1247).
+  const [first, setFirst] = useState(() => shownRequests.get(latest.name) ?? latest);
+  useEffect(() => { shownRequests.set(first.name, first); }, [first]);
+  const replaced = latest.uid !== first.uid;
+  const q = replaced ? { ...first, approvingBy: "" } : latest;
+  const card = useRef<HTMLDivElement>(null);
   const qc = useQueryClient();
   const app = useConnections().data?.find((c) => c.name === q.connection)?.displayName ?? q.connection;
   const [comment, setComment] = useState("");
   const decide = useMutation({
-    mutationFn: (d: "approve" | "deny") => sendJSON("POST", `/api/server-requests/${encodeURIComponent(q.name)}/${d}`, { comment }),
+    mutationFn: (d: "approve" | "deny") => sendJSON("POST", `/api/server-requests/${encodeURIComponent(q.name)}/${d}`, { comment, uid: q.uid }),
     onSuccess: () => qc.invalidateQueries(),
   });
   const own = q.requestedBy === me;
+  const showNew = () => { setFirst(latest); setComment(""); decide.reset(); card.current?.focus({ preventScroll: true }); };
+  // The second click of a double click decides nothing: after "Show the new request" the buttons can be under the pointer.
+  const decideOn = (e: React.MouseEvent, d: "approve" | "deny") => { if (e.detail < 2) decide.mutate(d); };
   return (
-    <div className="rounded-md border border-line bg-surface p-3" data-testid={`request-${q.serverName}`}>
+    <div ref={card} tabIndex={-1} className="rounded-md border border-line bg-surface p-3" data-testid={`request-${q.serverName}`}>
       <p className="font-medium [overflow-wrap:anywhere]">{showHidden(q.displayName || q.serverName)}</p>
       <p className="text-small text-muted [overflow-wrap:anywhere]">{q.displayName && <><span className="font-mono">{q.serverName}</span> · </>}asked by <PersonLink email={q.requestedBy} /> · {q.transport}</p>
       <p className="mt-1 break-all font-mono text-small">{showHidden(q.url || q.image)}</p>
@@ -161,8 +175,8 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
           <input id={`comment-${q.name}`} aria-label="Comment for the requester" className={field} value={comment}
             onChange={(e) => setComment(e.target.value)} placeholder="Comment (optional)" />
           <div className="flex flex-wrap gap-2">
-            <Button className="w-auto" disabled={decide.isPending || !!q.approvingBy} onClick={() => decide.mutate("approve")}>Approve {q.serverName}</Button>
-            <Button variant="outline" className="w-auto" disabled={decide.isPending || !!q.approvingBy} onClick={() => decide.mutate("deny")}>Deny</Button>
+            <Button className="w-auto" disabled={replaced || decide.isPending || !!q.approvingBy} onClick={(e) => decideOn(e, "approve")}>Approve {q.serverName}</Button>
+            <Button variant="outline" className="w-auto" disabled={replaced || decide.isPending || !!q.approvingBy} onClick={(e) => decideOn(e, "deny")}>Deny</Button>
           </div>
           <p className="text-small text-muted">{q.url ? "Approving lets the gateway reach this URL." : "Approving starts exactly this image digest."} Access still needs a rule.</p>
         </div>
@@ -170,7 +184,14 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
       {own && (
         <div className="mt-2 space-y-2">
           <p className="text-small text-muted">You asked for this, so another approver decides.</p>
-          <WithdrawButton name={q.name} serverName={q.serverName} busy={!!q.approvingBy} />
+          <WithdrawButton name={q.name} serverName={q.serverName} busy={replaced || !!q.approvingBy} />
+        </div>
+      )}
+      {/* Below the buttons: when this block goes, Approve stays where it is. */}
+      {replaced && (
+        <div className="mt-3 space-y-2">
+          <p role="alert" className="text-small text-warn">This request was replaced after you opened the page. Show the new request, read it and decide again.</p>
+          <Button variant="outline" className="w-auto" onClick={showNew}>Show the new request</Button>
         </div>
       )}
       {decide.isError && <p className="mt-2 text-bad">{decide.error.message}</p>}

@@ -35,7 +35,7 @@ func TestAdminAddsServerDirectly(t *testing.T) {
 	}
 	srv, ok := getServer(t, c, "everything")
 	if !ok || srv.Spec.Image != echoDigest || srv.Spec.Transport != "stdio" || srv.Annotations[addedByKey] != "admin@ambit.local" ||
-		srv.Annotations[approvedByKey] != "" || srv.Annotations[requestedByKey] != "" || srv.Annotations[requestKey] != "" {
+		srv.Annotations[approvedByKey] != "" || srv.Annotations[requestedByKey] != "" || srv.Annotations[requestKey] != "" || srv.Annotations[requestUIDKey] != "" {
 		t.Fatalf("server %+v %v", srv.Spec, srv.Annotations)
 	}
 	got := sink.last()
@@ -140,7 +140,7 @@ func TestAdminRequestNeedsAnotherApprover(t *testing.T) {
 	h, c, a, sink := appAuditFixture(t, nil)
 	admin, other := user(a, "admin@ambit.local", RoleAdmin), user(a, "admin2@example.com", RoleAdmin)
 	req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", admin, RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", admin, DecisionInput{}); r.Code != http.StatusForbidden {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", admin, DecisionInput{UID: req.UID}); r.Code != http.StatusForbidden {
 		t.Fatalf("self-approval: %d %s", r.Code, r.Body)
 	}
 	if got := sink.last(); got["ambit.app.action"] != "approve-refused" || got["ambit.app.refused_reason"] != "own request" {
@@ -149,7 +149,7 @@ func TestAdminRequestNeedsAnotherApprover(t *testing.T) {
 	if _, ok := getServer(t, c, "everything"); ok {
 		t.Fatal("the server exists without a second person")
 	}
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", other, DecisionInput{}); r.Code != http.StatusOK {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", other, DecisionInput{UID: req.UID}); r.Code != http.StatusOK {
 		t.Fatalf("another admin: %d %s", r.Code, r.Body)
 	}
 }
@@ -194,7 +194,11 @@ func TestRequesterWithdrawsAWaitingRequest(t *testing.T) {
 		verb string
 		ck   *http.Cookie
 	}{{"approve", approver}, {"deny", approver}, {"withdraw", user01}} {
-		if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/"+step.verb, step.ck, DecisionInput{}); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "already withdrawn") {
+		in := DecisionInput{}
+		if step.verb != "withdraw" {
+			in.UID = req.UID
+		}
+		if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/"+step.verb, step.ck, in); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "already withdrawn") {
 			t.Errorf("%s after withdraw: %d %s", step.verb, r.Code, r.Body)
 		}
 	}
@@ -210,7 +214,7 @@ func TestDecidedRequestCannotBeWithdrawn(t *testing.T) {
 	h, _, a, _ := appAuditFixture(t, nil)
 	user01, approver := user(a, "user01@example.com", RoleViewer), user(a, "user11@example.com", RoleApprover)
 	req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user01, RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", approver, DecisionInput{}); r.Code != http.StatusOK {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", approver, DecisionInput{UID: req.UID}); r.Code != http.StatusOK {
 		t.Fatalf("approve: %d", r.Code)
 	}
 	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/withdraw", user01, DecisionInput{}); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "already approved") {
@@ -249,7 +253,7 @@ func TestOwnRequestIgnoresEmailCasing(t *testing.T) {
 	asked := user(a, "user11@example.com", RoleApprover)
 	req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", asked, RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
 	again := user(a, "User11@Example.com", RoleApprover) // the same person, signed in with other casing
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", again, DecisionInput{}); r.Code != http.StatusForbidden {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", again, DecisionInput{UID: req.UID}); r.Code != http.StatusForbidden {
 		t.Fatalf("self-approval with other casing: %d %s", r.Code, r.Body)
 	}
 	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/withdraw", again, DecisionInput{}); r.Code != http.StatusOK {
@@ -351,7 +355,7 @@ func TestWithdrawnIsAcceptedByTheCRD(t *testing.T) {
 	if err := cl.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: req.Name}, &q); err != nil || q.Status.Decision != "Withdrawn" || q.Status.DecidedBy != "user01@example.com" {
 		t.Fatalf("%+v %v", q.Status, err)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", approver, DecisionInput{}); r.Code != http.StatusConflict {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", approver, DecisionInput{UID: req.UID}); r.Code != http.StatusConflict {
 		t.Fatalf("approve after withdraw: %d %s", r.Code, r.Body)
 	}
 }

@@ -56,14 +56,16 @@ for p in /dex/.well-known/openid-configuration /dex/keys; do
   [[ $(dexcode "$p") == 200 ]] || fail "9 GET $p on the console host: HTTP $(dexcode "$p")"
 done
 [[ $(dexcode /dex/.well-known/openid-configuration) == 200 ]] && grep -Eq "\"issuer\": *\"$BASE/dex\"" "$W/dex" || fail "9 the discovery document does not name the issuer $BASE/dex: $(head -c 200 "$W/dex")"
-# not routed: the paths that Ambit does not use, and every spelling of them. Each ends in 404 (the console's answer), also after a redirect.
+# not routed: the paths that Ambit does not use, and every spelling of them. Each ends in 404 (the console's or Dex's answer), also after a redirect;
+# a POST under /dex/auth that is not the password form path is refused with 403 by the Gateway policy.
 for p in /dex/userinfo /dex/token/introspect /dex/device /dex/device/code /dex/device/token /dex/logout /dex/healthz /dex /dex/ /dex/userinfo/ /dex/token/ \
          /dex//userinfo //dex/userinfo /dex/auth/../userinfo /dex/auth/%2e%2e/userinfo /dex/auth/%2E%2E/userinfo /dex/auth/..%2fuserinfo /dex/static/../userinfo \
          /dex/theme/../token/introspect /dex/authx /dex/callbackx /dex/keys/x /dex/USERINFO /dex/auth%2f..%2fuserinfo; do
   for m in GET POST; do
     body=(); [[ "$m" == POST ]] && body=(-d 'token=x')
+    want=404; [[ "$m" == POST && "$p" == /dex/auth/* ]] && want=403
     c=$(dexcode -X "$m" -H 'Authorization: Bearer x' ${body[@]+"${body[@]}"} "$p")
-    [[ "$c" == 404 ]] || fail "9 $m $p on the console host: HTTP $c, want 404: $(head -c 200 "$W/dex")"
+    [[ "$c" == "$want" ]] || fail "9 $m $p on the console host: HTTP $c, want $want: $(head -c 200 "$W/dex")"
     grep -qi '^www-authenticate:' "$W/dexh" && fail "9 $m $p: an answer with WWW-Authenticate, as Dex gives: $(head -c 200 "$W/dexh")"
   done
 done
@@ -84,7 +86,88 @@ done
 # form and refuses the unknown client (401 invalid_client); without the form type it would see no grant type (400 unsupported_grant_type).
 c=$(dexcode -X POST -H 'Content-Type: text/plain' -d grant_type=authorization_code -d client_id=no-such-client -d code=x "/dex/token")
 [[ "$c" == 401 ]] && grep -q 'invalid_client' "$W/dex" || fail "9 POST /dex/token with another Content-Type and a form body: HTTP $c $(head -c 200 "$W/dex"), want 401 invalid_client"
-pass "9 on the console host: discovery and keys answer; the user info, introspection and device paths and their spellings are 404; a Range header does not reach Dex; a token request that names another Content-Type is read as a form; token exchange, device code and (without Dex gateway tokens) the password grant are refused"
+pass "9 on the console host: discovery and keys answer; the user info, introspection and device paths and their spellings are 404 (403 from the Gateway for a POST under /dex/auth); a Range header does not reach Dex; a token request that names another Content-Type is read as a form; token exchange, device code and (without Dex gateway tokens) the password grant are refused"
+
+# 9b · The Gateway passes to Dex only the methods and parameters that Ambit's sign-in uses. A normal sign-in above used
+# only allowed names; a request with another method, an unknown or undecodable parameter name, the same name percent-encoded
+# or twice, or an address over the limit is refused by the Gateway and does not reach Dex (Dex's request counter is unchanged).
+dex_requests() { # dex_requests: the sum of Dex's http_requests_total counter, read on its telemetry port through a port-forward
+  local pt pid m="" sum
+  pt=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+  kubectl -n "$NS" port-forward "pod/$(live_pod "$NS" -l app.kubernetes.io/name=dex)" "$pt:5558" >/dev/null 2>&1 &
+  pid=$!
+  for _ in $(seq 1 50); do
+    m=$(curl -s --max-time 1 "http://127.0.0.1:$pt/metrics" 2>/dev/null) && [[ -n "$m" ]] && break
+    m=""; sleep 0.2
+  done
+  kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+  [[ -n "$m" ]] || fail "9b could not read Dex's metrics on its telemetry port"
+  sum=$(awk '$1 ~ /^http_requests_total/ {s += $2} END {printf "%.0f", s}' <<<"$m")
+  [[ -n "$sum" ]] || fail "9b Dex's metrics have no http_requests_total"
+  echo "$sum"
+}
+# An allowed name that is percent-encoded and comes twice passes the Gateway to Dex (Dex answers its normal redirect).
+c=$(curl -s -o /dev/null -D "$W/dexposh" -w '%{http_code}' --get \
+  --data-urlencode "redirect_uri=$BASE/auth/callback" \
+  "$BASE/dex/auth?%63lient_id=ambit-console&response_type=code&scope=openid&%73tate=one&state=two")
+loc=$(tr -d '\r' < "$W/dexposh" | awk -F': ' 'tolower($1)=="location"{print $2}')
+[[ "$c" == 302 && "$loc" == /dex/auth/local\?* ]] || fail "9b percent-encoded and repeated allowed parameter names did not reach Dex: HTTP $c, Location ${loc:-none}"
+# An allowed form body name that is percent-encoded and comes twice also passes the Gateway (Dex refuses the unknown state, 400).
+# The connector segment of the password path is percent-encoded too: %6cocal is local.
+c=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/dex/auth/%6cocal/login?state=no-such-state&back=/" \
+  --data '%6cogin=admin%40ambit.local&login=other&password=wrong')
+[[ "$c" == 400 ]] || fail "9b a percent-encoded path segment, body name and repeated allowed form body name did not reach Dex: HTTP $c"
+before=$(dex_requests)
+refused_dex() { # refused_dex DESCRIPTION EXPECTED_STATUS CURL_ARGS...
+  local d=$1 want=$2 got; shift 2
+  got=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --path-as-is "$@")
+  [[ "$got" == "$want" ]] || fail "9b $d: Gateway answered HTTP $got, want $want"
+}
+# another method: POST /dex/auth is refused with 403 by the Gateway policy; PUT/DELETE under /dex and GET /dex/token fall to the
+# console, which answers 404 for the Dex paths that no Dex rule matches
+refused_dex "POST /dex/auth" 403 -X POST "$BASE/dex/auth?state=x"
+refused_dex "PUT /dex/auth/local" 404 -X PUT "$BASE/dex/auth/local"
+refused_dex "DELETE /dex/static/main.css" 404 -X DELETE "$BASE/dex/static/main.css"
+refused_dex "GET /dex/token" 404 "$BASE/dex/token"
+# a POST under /dex/auth that is not the password form path: an empty segment, .., percent-encoded .. or a slash in the
+# segment (403 from the authorization rule; Dex is not reached)
+refused_dex "POST /dex/auth//login" 403 -X POST "$BASE/dex/auth//login?state=x&back=/"
+refused_dex "POST /dex/auth/../login" 403 -X POST "$BASE/dex/auth/../login?state=x&back=/"
+refused_dex "POST /dex/auth/%2e%2e/login" 403 -X POST "$BASE/dex/auth/%2e%2e/login?state=x&back=/"
+refused_dex "POST /dex/auth/a%2Fb/login" 403 -X POST "$BASE/dex/auth/a%2Fb/login?state=x&back=/"
+# unknown parameter name (403 from the policy), the same name percent-encoded, twice, both, and undecodable names
+refused_dex "an unknown parameter name" 403 "$BASE/dex/auth?state=x&unknown_param=1"
+refused_dex "the unknown name percent-encoded" 403 "$BASE/dex/auth?state=x&%75nknown_param=1"
+refused_dex "the unknown name twice" 403 "$BASE/dex/auth?state=x&unknown_param=1&unknown_param=2"
+refused_dex "the unknown name front and percent-encoded too" 403 "$BASE/dex/auth?state=x&unknown_param=1&%75nknown_param=2"
+refused_dex "a malformed percent-encoded name" 403 "$BASE/dex/auth?state=x&%zz=1"
+refused_dex "a name that is not UTF-8" 403 "$BASE/dex/auth?state=x&%FF=1"
+# the password form body: unknown, percent-encoded unknown and twice (403 from the policy)
+refused_dex "an unknown form body name" 403 -X POST "$BASE/dex/auth/local/login?state=x&back=/" --data 'login=a&password=b&unknown_param=1'
+refused_dex "the unknown body name percent-encoded" 403 -X POST "$BASE/dex/auth/local/login?state=x&back=/" --data 'login=a&password=b&%75nknown_param=1'
+refused_dex "the unknown body name twice" 403 -X POST "$BASE/dex/auth/local/login?state=x&back=/" --data 'login=a&password=b&unknown_param=1&unknown_param=2'
+# an address over the limit (2048 bytes of path and query) with an allowed name; a keys address over that limit; a
+# callback address over 8192 bytes; a password form body over 8192 bytes (all 403 from the policy)
+long=$(python3 -c 'print("q" * 2100)')
+refused_dex "an address over 2048 bytes" 403 "$BASE/dex/auth?state=$long"
+refused_dex "a keys address over 2048 bytes" 403 "$BASE/dex/keys?x=$long"
+cb_long=$(python3 -c 'print("s" * 8300)')
+refused_dex "a callback address over 8192 bytes" 403 "$BASE/dex/callback?state=$cb_long"
+long_pw=$(python3 -c 'print("p" * 9000)')
+refused_dex "a password form body over 8192 bytes" 403 -X POST "$BASE/dex/auth/local/login?state=x&back=/" --data "login=a&password=$long_pw"
+after=$(dex_requests)
+# Dex's http_requests_total counts requests that reach its instrumented handlers; /dex/static, /dex/theme and paths without a
+# Dex handler are proved by their status alone.
+[[ "$before" == "$after" ]] || fail "9b a refused request reached Dex: http_requests_total was $before, then $after"
+# A callback address of about 4,000 bytes (an identity provider's authorization code and a short state) is passed to Dex.
+# Dex looks up the short state, not the code; the unknown state is not found and Dex answers 400.
+cbcode=$(python3 -c 'print("s" * 4000)')
+c=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/dex/callback?state=no-such-state&code=$cbcode")
+after_cb=$(dex_requests)
+if (( after_cb > after )); then cb_rose=yes; else cb_rose=no; fi
+[[ "$c" == 400 ]] || fail "9b a callback address of about 4,000 bytes with a short unknown state: HTTP $c, Dex's request counter rose: $cb_rose ($after -> $after_cb), want HTTP 400"
+[[ "$cb_rose" == yes ]] || fail "9b a callback address of about 4,000 bytes with a short unknown state: HTTP $c, Dex's request counter rose: $cb_rose ($after -> $after_cb), want counter rose: yes"
+pass "9b the Gateway passes to Dex only the methods and parameters that the sign-in uses: allowed names percent-encoded and twice pass, a 4,000-byte callback address with a short unknown state reaches Dex (400, counter rises); another method (403 or 404), a POST under /dex/auth that is not the password form path (403), an unknown, percent-encoded, repeated or undecodable name, an unknown form field, an over-length address or password form body (403) are refused and Dex's request counter stays at $before before the callback"
 
 # 10 · who may reach Dex's web port (NetworkPolicy ambit-dex): the private Gateway, the agentgateway controller, the console and Dex itself.
 # The control is a pod with the Gateway's label: it must get an answer, so the blocked case is the policy and not DNS or the image.

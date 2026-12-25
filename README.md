@@ -34,7 +34,7 @@ AI agents now call company tools. Ambit answers four questions about them.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/ambit-why-dark.svg">
-  <img alt="Without Ambit: User01, User04 and User02 share one team API key and call models directly, an AI agent reaches work apps through a shared service account, User02's key still works after they left, there is no record and the cost appears on next month's bill. With Ambit: everyone passes the Ambit gateway, which checks who they are, what they may use and their daily limit, records every call, and refuses User02." src="docs/assets/brand/ambit-why.svg" width="100%">
+  <img alt="Without Ambit: User01, User04 and User02 share one team API key and call models directly, an AI agent reaches work apps through a shared service account, User02's key still works after they left, there is no record and the cost appears on next month's bill. With Ambit: everyone passes the Ambit gateway, which checks who they are and what they may use. The agent has its own key, an owner and a list of allowed tools. Optional budgets limit each team and person per day, week or month. With audit on (default), every call is recorded, refusals too; delivery is best effort. User02's access stops within seconds of the SCIM deactivation. You can stop one agent (experimental)." src="docs/assets/brand/ambit-why.svg" width="100%">
 </picture>
 
 - **Who owns this agent, and what can it touch?** A named owner, its own key and a list of allowed tools. You can stop it on every gateway. Agents are experimental, and the stop time of the kill switch was measured only on a test cluster. [Agent control](https://ambitproject.dev/agent-control)
@@ -52,7 +52,7 @@ See [the full comparison](https://ambitproject.dev/compare), how Ambit compares 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/ambit-architecture-dark.svg">
-  <img alt="Request path: clients call one Ambit gateway, built on agentgateway, which checks the caller and their access, asks the budget service, guard, token broker and router as needed, then forwards to AI models or MCP servers and sends audit records through the OpenTelemetry Collector to ClickHouse. Setup: your identity provider signs people in through Dex and reports leavers to the console by SCIM; admins use the console, which stores Ambit objects; ambit-controller turns them into gateway configuration." src="docs/assets/brand/ambit-architecture.svg" width="100%">
+  <img alt="Request path: people, coding agents and bots on hosted platforms (experimental, through the front door) call the Ambit gateway, built on agentgateway, which checks the caller and their access, asks the budget service (optional), guard (optional), token broker and router when needed, then forwards to AI models or MCP servers and sends audit records through the OpenTelemetry Collector to ClickHouse. Setup: your identity provider signs people in through Dex and reports leavers to the console by SCIM; admins use the console, which stores Ambit objects; ambit-controller turns them into gateway configuration." src="docs/assets/brand/ambit-architecture.svg" width="100%">
 </picture>
 
 Blue is the path every request takes; grey is how admins and your identity provider set things up.

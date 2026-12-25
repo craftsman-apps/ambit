@@ -15,11 +15,13 @@ import (
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	limitlist "github.com/craftsman-apps/ambit/internal/budget"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -182,7 +184,8 @@ func newViewsFixture(t *testing.T) *viewsFixture {
 		Now: clk.Now}
 	cat := &Catalog{Client: c, Namespace: testNS, Version: "v0", AccessMode: "enforce", Keys: keys, Approvers: approvers, Conns: conns,
 		LLMURL: "http://llm.localtest.me:8080", MCPURL: "http://mcp.localtest.me:8080/mcp",
-		GitOps: &GitOps{Repo: &viewsRepo{}, Repository: "private-org/config", Branch: "private-branch", Dir: "ambit"}}
+		Budgets: &Budgets{Client: c, Namespace: testNS, Valkey: Valkey{Addr: "127.0.0.1:1"}, Now: func() time.Time { return viewsTime.Time }},
+		GitOps:  &GitOps{Repo: &viewsRepo{}, Repository: "private-org/config", Branch: "private-branch", Dir: "ambit"}}
 	f := &viewsFixture{h: NewServer(auth, testSPA, LoginOptions{}, cat), c: c, auth: auth, keys: keys, cat: cat}
 	// Each reader holds their address, so that they can own agents and grants.
 	person := map[string]string{}
@@ -232,6 +235,7 @@ func viewRoutes(agent, person string) map[string][]string {
 		"/api/me":                        {"/api/me"},
 		"/api/login-options":             {"/api/login-options"},
 		"/api/me/access":                 {"/api/me/access"},
+		"/api/me/budget":                 {"/api/me/budget"},
 		"/api/models":                    {"/api/models"},
 		"/api/access-rules":              {"/api/access-rules"},
 		"/api/access-rules/{name}":       {"/api/access-rules/eng-rule", "/api/access-rules/private-rule", "/api/access-rules/no-such-rule"},
@@ -446,8 +450,28 @@ func replaceKey(v any, key, with string) {
 	}
 }
 
+// withViewsBudget adds one Budget of group eng with counters for the viewer and the owner, so that the route table and the
+// reduced-answer test see every field of /api/me/budget.
+func (f *viewsFixture) withViewsBudget(t *testing.T) {
+	t.Helper()
+	if err := f.c.Create(context.Background(), aBudget("eng-budget", v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100), UserRequestsPerDay: ptr.To[int64](10)})); err != nil {
+		t.Fatal(err)
+	}
+	now := viewsTime.Time
+	data := map[string]string{
+		"ambit:counters-since": "1",
+		limitlist.Limit{Scope: "group", What: limitlist.Requests, Window: limitlist.Day, GroupKey: "group"}.Key(budgetDomain, "eng", "", now): "12",
+	}
+	user := limitlist.Limit{Scope: "user", What: limitlist.Requests, Window: limitlist.Day, GroupKey: "group", UserKey: "user"}
+	data[user.Key(budgetDomain, "eng", viewerEmail, now)] = "3"
+	data[user.Key(budgetDomain, "eng", ownerEmail, now)] = "4"
+	f.cat.Budgets.Now = func() time.Time { return now }
+	f.cat.Budgets.Valkey = Valkey{Addr: fakeValkey(t, data)}
+}
+
 func TestViewsAnswers(t *testing.T) {
 	f := newViewsFixture(t)
+	f.withViewsBudget(t)
 	for _, who := range []string{"viewer", "owner", "approver", "admin"} {
 		got, err := json.MarshalIndent(f.answers(t, who), "", "  ")
 		if err != nil {
@@ -481,6 +505,7 @@ func TestViewsAnswers(t *testing.T) {
 
 func TestViewsHoldNothingPrivate(t *testing.T) {
 	f := newViewsFixture(t)
+	f.withViewsBudget(t)
 	for _, who := range []string{"viewer", "owner", "approver"} {
 		for path, answer := range f.answers(t, who) {
 			raw, _ := json.Marshal(answer)
@@ -565,7 +590,7 @@ func TestServerAddressWithUserInfoIsRefused(t *testing.T) {
 			}
 		}
 	}
-	r := do(t, h, "POST", "/api/server-requests/old-abcde/approve", admin, map[string]any{})
+	r := do(t, h, "POST", "/api/server-requests/old-abcde/approve", admin, map[string]any{"uid": string(old.UID)})
 	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "user name or password") || strings.Contains(r.Body.String(), "hunter2") {
 		t.Errorf("approval of an old request: %d %s", r.Code, r.Body)
 	}

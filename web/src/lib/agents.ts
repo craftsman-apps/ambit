@@ -63,3 +63,8 @@ export const secondsBetween = (from: string, to: string) => Math.max(0, Math.rou
 
 // The connections an agent may use are names; the person's own connections are the choices.
 export const toggleName = (list: string[], name: string) => (list.includes(name) ? list.filter((n) => n !== name) : [...list, name]);
+
+// An agent needs a server in its own scope too, not only in its owner's AccessRules.
+export const agentScopeNote = "Agents can use a server only when their own scope lists it.";
+// Router state of the access rules page after a rule with a new server was saved (not in the address).
+export const ruleSavedNewServer = "ruleSavedNewServer";

@@ -170,6 +170,20 @@ func TestModelBaseURL(t *testing.T) {
 	}
 }
 
+// Issue 1247: a Model stored before the console refused user info in a base URL still compiles.
+func TestStoredModelWithUserInfoStillCompiles(t *testing.T) {
+	legacy := model("legacy", "local-model")
+	legacy.Spec.Provider, legacy.Spec.BaseURL = "OpenAI", "https://user:secret@vllm.example/v1"
+	r := compileModels([]v1.Model{legacy}, nil, route)
+	o := byName(r.Objects)["legacy"]
+	if o == nil {
+		t.Fatal("the stored model did not compile")
+	}
+	if got, _, _ := unstructured.NestedString(o.Object, "spec", "baseURL"); got != legacy.Spec.BaseURL {
+		t.Fatalf("baseURL %q, want the stored address", got)
+	}
+}
+
 // A self-hosted server is a custom provider that lists the APIs it implements, so agentgateway converts the others
 // (agentgateway v1.6.0 would otherwise send Responses requests a vLLM or Ollama server may not implement). Without
 // spec.formats: Chat Completions and Embeddings, which every OpenAI-compatible server implements.

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/apprecord"
 	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/identity"
 	"github.com/craftsman-apps/ambit/internal/oauth"
@@ -112,6 +113,8 @@ type Catalog struct {
 	// AccessMode is the --access-mode value of this install ("enforce" or "audit"); /api/config uses it only
 	// until the controller has published ambit-access-mode.
 	AccessMode string
+	// erasureCache keeps the pubkeys ConfigMap's salt and marks for the own-budget route for about 30 seconds.
+	erasureCache erasureCache
 }
 
 // Config tells the console UI how changes are applied.
@@ -166,6 +169,10 @@ type ModelView struct {
 	// it for this model, so an admin can change the key here (always false for other roles).
 	KeySecret  string `json:"keySecret"`
 	ConsoleKey bool   `json:"consoleKey"`
+	// BaseURL is the model's base address with a user name and password hidden (#1247); admins only.
+	BaseURL string `json:"baseURL,omitempty"`
+	// AdditionalBaseURLs are the base addresses of its additionalEndpoints, with a user name and password hidden; admins only.
+	AdditionalBaseURLs []string `json:"additionalBaseURLs,omitempty"`
 }
 
 type RuleView struct {
@@ -310,6 +317,7 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 	mux.HandleFunc("POST /api/server-requests/{name}/approve", decide(AppApproveRefused, c.approveRequest))
 	mux.HandleFunc("POST /api/server-requests/{name}/deny", decide(AppDenyRefused, c.denyRequest))
 	mux.HandleFunc("GET /api/me/access", read(c.myAccess))
+	mux.HandleFunc("GET /api/me/budget", read(c.myBudget))
 	mux.HandleFunc("GET /api/config", read(c.config))
 	mux.HandleFunc("GET /api/changes", read(c.changes))
 	mux.HandleFunc("GET /api/changes/{number}", read(c.change))
@@ -594,7 +602,8 @@ func (c *Catalog) listModels(w http.ResponseWriter, r *http.Request, s Session) 
 	for _, m := range ms {
 		cond := meta.FindStatusCondition(m.Status.Conditions, "Ready")
 		v := ModelView{Name: m.Name, DisplayName: m.Spec.DisplayName, Model: m.Spec.Model, Provider: m.Spec.Provider,
-			AllowedGroups: nonNil(m.Status.AllowedGroups), AllowedUsers: nonNil(m.Status.AllowedUsers), AllSignedIn: m.Status.AllowAllSignedIn, Ready: "Unknown", Price: m.Spec.Price}
+			AllowedGroups: nonNil(m.Status.AllowedGroups), AllowedUsers: nonNil(m.Status.AllowedUsers), AllSignedIn: m.Status.AllowAllSignedIn, Ready: "Unknown", Price: m.Spec.Price,
+			BaseURL: apprecord.HideUserInfo(m.Spec.BaseURL), AdditionalBaseURLs: sanitizedAdditionalBaseURLs(m)}
 		if ref := m.Spec.CredentialsRef; ref != nil {
 			v.KeySecret = ref.Name
 			v.ConsoleKey = ref.Name == llmSecretPrefix+m.Name && consoleKeys[m.Name]

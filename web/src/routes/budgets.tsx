@@ -19,8 +19,8 @@ const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 tex
 // A Kubernetes name from a group name: "ML Research/EU" -> "ml-research-eu".
 const nameFor = (g: string) => g.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63) || "budget";
 
-// The used part of one limit: the meter, the percent and the amounts.
-function Used({ l, used, percent }: { l: BudgetLimit; used: number; percent: number }) {
+// The used part of one limit: the meter, the percent and the amounts. Shared with the person's own budget card.
+export function Used({ l, used, percent }: { l: Pick<BudgetLimit, "kind" | "limit">; used: number; percent: number }) {
   const tone = percent >= 100 ? "bg-bad" : percent >= 80 ? "bg-warn" : "bg-accent";
   const width = Math.min(100, percent);
   return (
@@ -35,7 +35,7 @@ function Used({ l, used, percent }: { l: BudgetLimit; used: number; percent: num
 }
 
 // A reset time also in the reader's own time.
-const yours = (t: string) => new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+export const yours = (t: string) => new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const SHOWN = 5; // the people who used most; the others open on request
 
 // What a Budget's limits need to be read with: why it is not enforced, and that the counts are not there.
@@ -52,25 +52,30 @@ export function BudgetNotes({ b }: { b: Pick<BudgetView, "ready" | "message" | "
 // use of the person whose page it is on, and no list of people.
 export function Limit({ l, missing, onePerson }: { l: BudgetLimit; missing: boolean; onePerson?: boolean }) {
   const users = l.users ?? [];
+  const unknown = !!l.unknown;
   const person = (u: (typeof users)[number]) => (
     <li key={u.email} className="flex flex-wrap items-center justify-between gap-2"><span className="break-all">{u.email}</span><Used l={l} used={u.used} percent={u.percent} /></li>
   );
+  const people = <>
+    <ul className="space-y-1">{users.slice(0, SHOWN).map(person)}</ul>
+    {users.length > SHOWN && (
+      <details>
+        <summary className="cursor-pointer text-small text-accent-text">{users.length - SHOWN} more {users.length - SHOWN === 1 ? "person" : "people"}</summary>
+        <ul className="mt-1 space-y-1">{users.slice(SHOWN).map(person)}</ul>
+      </details>
+    )}
+  </>;
   return (
     <li className="space-y-1 py-2" data-testid="limit">
       <h3 className="font-medium">{limitTitle(l)}</h3>
       {l.per === "group" || onePerson
-        ? <div>{l.used != null && !missing ? <Used l={l} used={l.used} percent={l.percent ?? 0} /> : <span className="text-small text-muted">{limitText(l)}{onePerson && ", use not known"}</span>}</div>
-        : !missing && (users.length === 0 ? <p className="text-small text-muted">Nobody has used it in this window.</p> : (
-          <>
-            <ul className="space-y-1">{users.slice(0, SHOWN).map(person)}</ul>
-            {users.length > SHOWN && (
-              <details>
-                <summary className="cursor-pointer text-small text-accent-text">{users.length - SHOWN} more {users.length - SHOWN === 1 ? "person" : "people"}</summary>
-                <ul className="mt-1 space-y-1">{users.slice(SHOWN).map(person)}</ul>
-              </details>
-            )}
-          </>
-        ))}
+        ? <div>{l.used != null && !missing ? <Used l={l} used={l.used} percent={l.percent ?? 0} /> : <span className="text-small text-muted">{limitText(l)}{(missing || unknown || onePerson) && ", use not known"}</span>}</div>
+        : <>
+            {!missing && users.length > 0 && people}
+            {missing ? <p className="text-small text-muted" data-testid="limit-unknown">Use not known.</p>
+              : unknown ? <p className="text-small text-muted" data-testid="limit-unknown">The use of somebody is not known.</p>
+              : users.length === 0 ? <p className="text-small text-muted">Nobody has used it in this window.</p> : null}
+          </>}
       <p className="text-small text-muted">Resets {when(l.resetsAt)} ({yours(l.resetsAt)} your time).{l.countedSince && ` Counted since ${when(l.countedSince)}.`}</p>
     </li>
   );

@@ -76,6 +76,9 @@ helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.10.0 -n
 
 Keep the console host on a private network or behind your VPN; the sign-in and admin pages are there. An identity provider that sends SCIM requests must still reach `/scim/v2/` on it.
 
+One more known weakness in the bundled Dex is not closed by 0.10.0. It waits for a Dex release and is listed as `affected` in
+`security/ambit.openvex.json`.
+
 The chart `values.yaml` lists every setting with a comment. The sections below cover the ones most installs change.
 
 ## Sign-in for your company
@@ -111,7 +114,16 @@ If you installed with `helm` alone, or lost the password, make a new one: `ambit
 
 ### What of Dex is reachable
 
-On the console host, only the Dex paths that people and the CLI use are routed: `/dex/auth` and `/dex/callback` (the sign-in and the answer of your identity provider), `/dex/approval`, `/dex/static` and `/dex/theme` (the pages), `/dex/.well-known/openid-configuration` and `/dex/keys` (the discovery document and the signing keys), and `POST /dex/token`. Every other path under `/dex/`, for example `/dex/userinfo`, `/dex/token/introspect` and the device flow, answers 404. The `Range` header is removed from the requests to Dex.
+On the console host, the Gateway passes to Dex only the methods and parameters that Ambit's sign-in uses. The routed Dex paths and their methods are:
+
+- `/dex/auth` and `/dex/auth/<connector>`: GET and HEAD.
+- `/dex/auth/<connector>/login` (the password form): GET, HEAD and POST.
+- `/dex/callback` and `/dex/callback/<connector>` (the answer of your identity provider, including a SAML POST): GET and POST.
+- `/dex/approval`: GET and POST.
+- `/dex/token`: POST.
+- `/dex/static`, `/dex/theme`, `/dex/keys` and `/dex/.well-known/openid-configuration`: GET and HEAD.
+
+On `/dex/auth` and below, only these parameter names are passed, in the address and in a form body: `back`, `client_id`, `code_challenge`, `code_challenge_method`, `connector_id`, `hmac`, `login`, `max_age`, `nonce`, `password`, `prompt`, `redirect_uri`, `remember_me`, `req`, `response_type`, `scope`, `state`. A name is compared after form decoding (a percent-encoded name counts as its decoded name); a name that cannot be decoded is refused. A POST under `/dex/auth` passes only on `/dex/auth/<connector>/login` with one connector segment; any other POST under `/dex/auth` answers 403 from the Gateway. The path and query of a request to a Dex path may be at most 2048 bytes, and for `/dex/callback` at most 8192 bytes; a form body of the password form may be at most 8192 bytes. A request the Gateway refuses gets `403` (a parameter name or the address length) or `404` (a method or path that is not passed to Dex) and does not reach Dex. Every other path under `/dex/`, for example `/dex/userinfo`, `/dex/token/introspect` and the device flow, answers 404. The `Range` header is removed from the requests to Dex.
 
 Dex accepts only the grants Ambit uses: the authorization code and refresh grants and, with local accounts and `llm.jwt.dex` or `mcp.jwt.dex`, the password grant. Token exchange and the device code grant are off.
 
@@ -525,6 +537,8 @@ Set the list to the namespaces of your gateways (it must include the release nam
 - A gateway of your own (a `Gateway`, with or without an `AgentgatewayParameters`) runs as the service account of the gateway's name: do not set another `serviceAccountName` in a patch of its Deployment, and do not give a gateway a name that ends in `-proxy-runner` or `-sa` (`ambit-workload-creators`). Only the ToolHive operator starts workloads as `<server>-proxy-runner`: your own tools in these namespaces use another account. An `MCPServer` runs as `<server>-sa`, so do not set `spec.serviceAccount` on it.
 - Argo CD and Flux that run in another namespace and apply Ambit's chart or your own objects are not affected. The Argo CD files that `ambit init --gitops argocd` writes set the Pod Security level on the release namespace (`managedNamespaceMetadata` of the `ambit-crds` Application); change it there if you want another level. Argo CD renders the chart without access to the cluster, so it also sets the level of `connections.podSecurityLevel` (`baseline` by default) on the grants namespace again at each sync: set that value to the level you chose.
 - The chart sets the Pod Security level only on the grants namespace, and only when it has none. When Helm can read the namespace, the label it has stays. When the chart is rendered without access to the cluster (Argo CD), it cannot read the label, so it writes `connections.podSecurityLevel` (`privileged`, `baseline` or `restricted`; default `baseline`) at each sync: set this value in the values of the Application to the level you chose, or each sync replaces it. The other namespaces in `agentgateway.rbac.gatewayNamespaces` are yours: set `pod-security.kubernetes.io/enforce` on them in the same way (the policy `ambit-workload-host-settings` already covers workloads of Ambit's accounts there).
+
+**The controller reads the pods of the release namespace.** `ambit-controller` may `get`, `list` and `watch` pods there, to see that the pod or container of a `stdio` MCP server was replaced and to repair its proxy ([Server versions and restarts](mcp-gateway.md#server-versions-and-restarts)). It may not read their logs, run commands in them or delete them. It takes only ToolHive's pods into its memory and drops their specs. The right itself cannot be narrower than that: the account can read the spec of every pod of the namespace from the API server, including environment variables whose values are written into the spec (not the values of Secrets that a variable only names).
 
 ### Network of MCP servers
 

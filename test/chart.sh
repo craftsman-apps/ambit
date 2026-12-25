@@ -1337,6 +1337,12 @@ assert c["urls"]["self"]["issuer"]=="https://auth.localtest.me" and c["urls"]["l
 assert c["log"]["leak_sensitive_values"] is False and c["oauth2"]["expose_internal_errors"] is False
 # a changed config rolls the pods
 assert len(one("StatefulSet","ambit-hydra")["spec"]["template"]["metadata"]["annotations"]["checksum/config"])==64' "Hydra's configuration: 15-minute JWT tokens, PKCE for everyone, no dynamic registration, one published key set, no secret in it"
+# The sign-in server must always ask for PKCE: the two settings are written in the template as true, not taken from a value,
+# and Hydra reads them only from that file.
+[[ $(grep -rho '"pkce" (dict[^)]*)' charts/ambit/templates) == '"pkce" (dict "enforced" true "enforced_for_public_clients" true)' ]] ||
+  { echo "FAIL chart: the sign-in server must always ask for PKCE: the template must set both settings to true, not from a value"; exit 1; }
+check_oa 'h=[c for c in one("StatefulSet","ambit-hydra")["spec"]["template"]["spec"]["containers"] if c["name"]=="hydra"][0]
+assert h["args"]==["serve","all","--config","/etc/hydra/hydra.yml"] and "envFrom" not in h, h' "the sign-in server must always ask for PKCE: Hydra takes its settings from hydra.yml only"
 sec_off=$(sed -n '/^kind: Secret$/,/^---/p' <<<"$fd" | grep -c '^  name:' || true)
 sec_on=$(sed -n '/^kind: Secret$/,/^---/p' <<<"$oa" | grep -c '^  name:' || true)
 [[ "$sec_off" == "$sec_on" ]] || { echo "FAIL chart: OAuth must render no Secret (the chart holds no key, password or DSN): $sec_off before, $sec_on after"; exit 1; }

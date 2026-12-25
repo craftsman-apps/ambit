@@ -123,6 +123,31 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To 0.11.0: what to do, in order (0.11.0)
+
+This is the short list for an upgrade from 0.10.0 to 0.11.0. Each point names the section below that has the details. `ambit upgrade` prints the sections that apply to your install.
+
+**Before the upgrade**
+
+1. **Change scripts that approve or deny server requests** through the console API: they must send the request's `uid` ([request UID](#to-the-release-where-approve-and-deny-need-the-request-uid-0110)).
+2. **Choose a time with little traffic.** Open MCP sessions end, because the proxy of every image MCP server restarts. The bundled ClickHouse restarts once too ([ToolHive 0.82.0](#to-the-release-with-toolhive-0820-and-the-toolhive-registry-api-v1100-0110), [ClickHouse](#to-the-release-with-clickhouse-263843-0110)).
+3. **If your own client signs in through Ambit's Dex,** check the methods and parameters that it sends ([sign-in requests](#to-the-release-where-the-gateway-passes-to-dex-only-what-the-sign-in-uses-0110)).
+4. **If you forward ToolHive's own audit records** to your monitoring, update your rules. **If an image MCP server uses `transport: streamable-http` or `sse`,** read what ToolHive's proxy now answers 502 to ([ToolHive 0.82.0](#to-the-release-with-toolhive-0820-and-the-toolhive-registry-api-v1100-0110)).
+5. **If you set `console.image.tag` yourself,** set it to 0.11.0 in the same upgrade ([a pinned console image](#a-pinned-console-image)).
+
+**The upgrade**
+
+6. Run `ambit upgrade` (or `ambit upgrade --local`). It applies the dependency CRDs first (ToolHive CRDs 0.82.0), then `ambit-crds`, then `ambit`. With Helm only, do the same steps in the same order, and use `helm upgrade --reset-then-reuse-values`, not `--reuse-values` ([which flag keeps which values](#helm-which-flag-keeps-which-values)).
+7. If you use the `ambit validate` workflow, raise its image tag to `0.11.0`.
+
+**After the upgrade**
+
+8. Load open console tabs again, or their Approve and Deny are refused.
+9. Check that no `MCPServer` is `Failed` (`kubectl get mcpservers -A`), that the pods are ready, and that `ambit status` and `ambit check` show no new failure.
+10. Ambit now restarts the proxy of a `stdio` MCP server by itself when the server's pod was replaced and it no longer answers. Some cases still need the restart command ([Server versions and restarts](mcp-gateway.md#server-versions-and-restarts)). The controller gets one new right for this: it reads pods in Ambit's namespace ([Pod Security and service accounts](install.md#pod-security-and-service-accounts)).
+
+**Rolling back.** `helm rollback` to 0.10.0 works and restarts ClickHouse and the pods of ToolHive. The ToolHive CRDs stay at 0.82.0, which ToolHive 0.81.0 runs with. Roll back an install made with Helm 4 with `--server-side=false` ([Rolling back an install made with Helm 4](#rolling-back-an-install-made-with-helm-4)).
+
 ## To the release where approve and deny need the request UID (0.11.0)
 
 - **`POST /api/server-requests/{name}/approve` and `POST /api/server-requests/{name}/deny` need `uid` in the body.** Read the request first and send the `uid` that `GET /api/server-requests` gives for it, after you read it. A request without `uid` gets 400. A request whose `uid` is not the one of the request that now has this name gets 409. In both cases nothing is decided. A script that approves or denies must send `uid`.

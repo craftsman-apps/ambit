@@ -897,9 +897,18 @@ func TestUpgradeWarnsThatTheValkeyVolumeIsRemoved(t *testing.T) {
 	}
 }
 
-// 0.10.0: the sections of this release stand together under one short list, and an upgrade from 0.9.0 names the list first
-// and then every one of them.
-func TestUpgradeLinksTo0100NameTheShortListAndEverySection(t *testing.T) {
+// From 0.10.0 on: the sections of a release stand together under one short list, and an upgrade from the release before
+// names the list first and then every one of them.
+func TestUpgradeLinksNameTheShortListAndEverySection(t *testing.T) {
+	for _, v := range []struct{ from, to, anchor, also string }{
+		{"0.9.0", "0.10.0", "#to-0100-what-to-do-in-order-0100", "To the release that keeps only a hash of the first admin password (0.10.0)"},
+		{"0.10.0", "0.11.0", "#to-0110-what-to-do-in-order-0110", "To the release where approve and deny need the request UID (0.11.0)"},
+	} {
+		t.Run(v.to, func(t *testing.T) { shortListAndEverySection(t, v.from, v.to, v.anchor, v.also) })
+	}
+}
+
+func shortListAndEverySection(t *testing.T, from, to, wantAnchor, also string) {
 	b, err := os.ReadFile("../../docs/upgrading.md")
 	if err != nil {
 		t.Fatal(err)
@@ -910,31 +919,31 @@ func TestUpgradeLinksTo0100NameTheShortListAndEverySection(t *testing.T) {
 		if !strings.HasPrefix(l, "## ") {
 			continue
 		}
-		if !strings.HasSuffix(l, "(0.10.0)") {
+		if !strings.HasSuffix(l, "("+to+")") {
 			ended = start >= 0
 			continue
 		}
 		if ended {
-			t.Errorf("line %d: %q stands apart from the other 0.10.0 sections", i+1, l)
+			t.Errorf("line %d: %q stands apart from the other %s sections", i+1, l, to)
 		}
 		if start < 0 {
 			start = i
 		}
 		headings = append(headings, strings.TrimPrefix(l, "## "))
 	}
-	const first = "To 0.10.0: what to do, in order (0.10.0)"
+	first := "To " + to + ": what to do, in order (" + to + ")"
 	if len(headings) == 0 || headings[0] != first {
-		t.Fatalf("the first 0.10.0 section is not the short list: %q", headings)
+		t.Fatalf("the first %s section is not the short list: %q", to, headings)
 	}
-	got := upgradeLinks("0.9.0", "0.10.0")
+	got := upgradeLinks(from, to)
 	if len(got) != len(headings)+1 { // the line that introduces them, and each section of 0.10.0
-		t.Fatalf("%d links, want %d (one for each (0.10.0) heading of docs/upgrading.md): %q", len(got), len(headings)+1, got)
+		t.Fatalf("%d links, want %d (one for each (%s) heading of docs/upgrading.md): %q", len(got), len(headings)+1, to, got)
 	}
-	if want := first + ": https://ambitproject.dev/docs/upgrading#to-0100-what-to-do-in-order-0100"; !strings.HasSuffix(got[1], want) {
+	if want := first + ": https://ambitproject.dev/docs/upgrading" + wantAnchor; !strings.HasSuffix(got[1], want) {
 		t.Errorf("first link = %q, want it to end with %q", got[1], want)
 	}
 	all := strings.Join(got, "\n") + "\n"
-	for _, h := range append(headings, "To the release that keeps only a hash of the first admin password (0.10.0)") {
+	for _, h := range append(headings, also) {
 		if !strings.Contains(all, h+": https://ambitproject.dev/docs/upgrading#"+anchor(h)+"\n") {
 			t.Errorf("no link for the section %q", h)
 		}

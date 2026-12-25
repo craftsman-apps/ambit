@@ -27,7 +27,7 @@ See [Ask for an MCP app and approve it](../guides/request-an-app.md) and [Concep
 
 ## When to use ToolHive on its own
 
-Use ToolHive alone when you want to run and manage MCP servers and you do not need Ambit's identity, access rules, budgets, audit log and console. Use Ambit when you want those around the servers, installed in one Helm chart.
+Use ToolHive alone when you want to run and manage MCP servers and you do not need Ambit's identity, access rules, budgets, audit log and console. Use Ambit when you want those around the servers, installed together.
 
 ## Read more
 

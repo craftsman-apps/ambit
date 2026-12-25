@@ -17,7 +17,7 @@ description: Ambit and LiteLLM are both open source. Where each is stronger, com
 
 ## Choose Ambit when
 
-- You run Kubernetes and want one Helm chart with sign-in, SCIM offboarding, an audit log, budgets and a console, all Apache-2.0 and with no paid edition.
+- You run Kubernetes and want one install with sign-in, SCIM offboarding, an audit log, budgets and a console, all Apache-2.0 and with no paid edition.
 - You want models and tools denied until a rule allows them.
 - You need to stop an AI agent and see when the stop took effect (experimental), or to show what happened to a leaver's keys.
 

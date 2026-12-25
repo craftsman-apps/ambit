@@ -24,8 +24,8 @@ export function faqGroups(p: ProvenLatency): Group[] {
   return [
   {id: 'basics', title: 'The basics', items: [
     {id: 'what-is-ambit', q: 'What is Ambit?', a: [
-      'Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (on by default) and a kill switch (experimental). It is alpha software under Apache-2.0.',
-      'It is built on agentgateway and ToolHive and installs with one Helm chart. [What is an MCP gateway?](/docs/mcp-gateway) explains the idea.']},
+      'Ambit is an open-source AI gateway stack for enterprises, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (on by default) and a kill switch (experimental). It is alpha software under Apache-2.0.',
+      'It is built on agentgateway and ToolHive and installs with two Helm charts, `ambit-crds` and `ambit`. [What is an MCP gateway?](/docs/mcp-gateway) explains the idea.']},
     {id: 'free', q: 'Is Ambit free?', a: [
       'Yes. Ambit is open source under Apache-2.0, including every feature. There is no paid edition. You run it on your own infrastructure, so you pay for that infrastructure.']},
     {id: 'kubernetes', q: 'Does it need Kubernetes?', a: [
@@ -35,7 +35,7 @@ export function faqGroups(p: ProvenLatency): Group[] {
   ]},
   {id: 'home', title: 'Common questions', items: [
     {id: 'vs-why-litellm', q: 'Why not just LiteLLM?', a: [
-      'Use LiteLLM when your need is one API to many models, with spend per team. It is one container and PostgreSQL, supports more providers (140+) and sells support. Use Ambit when you need the whole stack around the gateway: MCP servers in your cluster, company sign-in, budgets, audit, and an owner and a stop for each agent, all under Apache-2.0.',
+      'Use LiteLLM when your need is one API to many models, with spend per team. It is one container and PostgreSQL, supports more providers (140+) and sells support. Use Ambit when you need the whole stack around the gateway: MCP servers in your cluster, company sign-in, budgets, audit, and an owner and a stop (experimental) for each agent, all under Apache-2.0.',
       'In LiteLLM, SSO for more than 5 users, SCIM and admin-change audit logs need the Enterprise licence ([source](https://docs.litellm.ai/docs/enterprise), read 2026-12-17). You can use both: Ambit can send model calls to a LiteLLM server.']},
     {id: 'agent-setup', q: "Can't I have an AI agent set this up for me?", a: [
       'Yes: an AI agent can write a setup for a gateway, an MCP runtime, sign-in and audit in an afternoon. It cannot give you the checks: a security review of the joins, a load test, and tests of the joins between eight projects. Ambit does those once for every user and publishes what exists (advisories, measured latency, upgrade tests and, from 0.9.0, the Ambit Proven reports).',
@@ -47,7 +47,7 @@ export function faqGroups(p: ProvenLatency): Group[] {
     {id: 'audit-default', q: 'Is the audit log on by default?', a: [
       'Yes. Audit is on by default, including in the bare Helm chart (`evidence.enabled: true`); `ambit init` proposes it on, and `ambit local up` turns it on. You can turn it off with `evidence.enabled: false`; `ambit check --production` fails while it is off. Delivery of records is best effort: records can be dropped under load.']},
     {id: 'vs-obot', q: 'How is Ambit different from Obot?', a: [
-      'Both are open source and self-hosted, with an MCP gateway, an LLM gateway, SCIM (Okta, Entra and OneLogin for Obot) and an audit log. Obot is broader: hosted MCP servers, a catalog of 200+ servers and a hosted option. Its Community edition is free for up to 100 users; Cloud and Enterprise are paid. Ambit adds a stop for each agent that is confirmed on every gateway, an offboarding export that counts recorded calls attributed to the person from five seconds after offboarding (audit is on by default), and has no paid edition. Source: [obot.ai](https://obot.ai/), [pricing](https://obot.ai/pricing/), read 2026-12-17.']},
+      'Both are open source and self-hosted, with an MCP gateway, an LLM gateway, SCIM (Okta, Entra and OneLogin for Obot) and an audit log. Obot is broader: hosted MCP servers, a catalog of 200+ servers and a hosted option. Its Community edition is free for up to 100 users; Cloud and Enterprise are paid. Ambit adds a stop for each agent (experimental) that is confirmed on every gateway, an offboarding export that counts recorded calls attributed to the person from five seconds after offboarding (audit is on by default), and has no paid edition. Source: [obot.ai](https://obot.ai/), [pricing](https://obot.ai/pricing/), read 2026-12-17.']},
     {id: 'versions', q: 'Which version of each part is in a release?', a: [
       `Each release pins every part: the chart names the agentgateway and ToolHive versions, and every other image is pinned by digest. The stack page lists the version of each part pinned in the charts of this build; the [Ambit Proven report of ${p.version}](${reportPath(p.version)}) lists each part in the release next to the newest upstream version.`]},
     {id: 'aembit', q: 'Is Ambit the same as Aembit?', a: [
@@ -85,7 +85,7 @@ export function faqGroups(p: ProvenLatency): Group[] {
   ]},
   {id: 'compare', title: 'How Ambit compares', items: [
     {id: 'vs-agentgateway', q: 'How is it different from agentgateway?', a: [
-      'Ambit is built on agentgateway. agentgateway moves the traffic and checks tokens. Ambit adds what a company needs around it: access rules from your identity provider, a console, agents with owners and scopes, per-person app sign-in, budgets, the audit log, and offboarding, in one Helm chart.',
+      'Ambit is built on agentgateway. agentgateway moves the traffic and checks tokens. Ambit adds what a company needs around it: access rules from your identity provider, a console, agents with owners and scopes, per-person app sign-in, budgets, the audit log, and offboarding.',
       'On deny by default: agentgateway\'s tool access page says "By default, all tool access is allowed" and shows how to limit it with CEL rules ([source](https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/), read on 2026-12-17). A stop is by hand: revoke the agent\'s JWT, lower its rate limit or scale the gateway to zero ([source](https://agentgateway.dev/blog/2026-02-21-kill-switch/), read on 2026-12-17); in the pages we read there is no agent owner or confirmation. "Not found" means the documentation we read does not show it, not that it cannot be built.']},
     {id: 'vs-litellm', q: 'How is it different from LiteLLM, and is it an open-source alternative?', a: [
       'LiteLLM is an older and wider AI gateway, and it is open source too, with an Enterprise tier. It lists 140+ model providers ([source](https://www.litellm.ai/), read on 2026-12-17), and its documentation says that SSO is free for up to 5 users while SCIM and the audit log of admin changes need Enterprise ([source](https://docs.litellm.ai/docs/enterprise), read on 2026-12-17). Ambit is narrower: it is built for Kubernetes, denies models and tools by default, keeps every feature under one open licence, and focuses on MCP tools, agents and evidence for auditors.',

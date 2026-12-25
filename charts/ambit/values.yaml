@@ -658,7 +658,7 @@ toolhive-operator:
       # Must be the namespace Ambit is installed in; the chart refuses to render otherwise.
       allowedNamespaces: [ambit-system]
   registryAPI:
-    image: ghcr.io/stacklok/thv-registry-api:v1.9.0@sha256:3586e14cd5c0172ce17d476a79fc721e747d11b240bdad4a76e146fdce66169c
+    image: ghcr.io/stacklok/thv-registry-api:v1.10.0@sha256:ce35f943e056f207a6662ed7d7f39f3e77ca1d522021938bfb64cb4423958411
 
 # Passed to the agentgateway subchart. Set agentgateway.image.registry for a private registry.
 agentgateway:

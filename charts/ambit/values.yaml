@@ -643,7 +643,7 @@ connections:
 # Passed to the ToolHive operator subchart (installed when mcp.enabled). Its CRDs are in deploy/crds.
 toolhive-operator:
   operator:
-    image: ghcr.io/stacklok/toolhive/operator:v0.81.0@sha256:3e27d8c87aff9e0cbea34a5cf32ed5013722892289ff4e1b2d764b33ae201a4e
+    image: ghcr.io/stacklok/toolhive/operator:v0.82.0@sha256:92a50e1feeda4570e23ccac18d31230e0cf3e333e2db708368a5535c3e271f71
     toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.81.0@sha256:16fcae330cd239261e5edfc9072079cb14967b0534f1df46df646cd5d8ccb688
     vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.81.0@sha256:a9474721624185a9a72bd30338ac823978400e2bdce152440d037553166c123d
     env:

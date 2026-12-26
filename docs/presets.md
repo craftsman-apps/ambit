@@ -297,6 +297,12 @@ Maintainers: see [Preset testing](https://github.com/craftsman-apps/ambit/blob/m
 | google-docs | Google Docs | docsmcp.googleapis.com | yes | Google Cloud project in a Workspace organization (Internal consent screen), or an External consent screen with test users (see below) | 2026-10-08 |
 | google-sheets | Google Sheets | sheetsmcp.googleapis.com | yes | Google Cloud project in a Workspace organization (Internal consent screen), or an External consent screen with test users (see below) | 2026-10-08 |
 
+**Linear renamed its tools.** On 2026-12-25 Linear's MCP server listed new tool names, for example `ListIssues` in place
+of `list_issues`. An access rule that lists tools by name (`tools:`) does not cover the new names: add them to the rule.
+When tool pinning is on for the server (an admin chose a [tool reader](#the-tool-reader)), the new names wait for approval
+on the server's page, and calls to them are refused until an admin approves them. This change comes from Linear and does
+not depend on your Ambit version.
+
 **Which consent screen.** In Google Auth Platform, Audience, you choose the user type of the app:
 
 - **Internal** works only for members of the Google Workspace organization that owns the Google Cloud project. Google

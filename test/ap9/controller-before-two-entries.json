@@ -1,0 +1,28 @@
+{
+  "snapshot": [
+    {
+      "kind": "AgentgatewayPolicy",
+      "name": "ambit-access-log",
+      "manager": "ambit-controller",
+      "subresource": "",
+      "fields": [
+        "metadata.labels.app.kubernetes.io/managed-by",
+        "spec.targetRefs",
+        "spec.frontend.accessLog.attributes"
+      ]
+    },
+    {
+      "kind": "MCPServer",
+      "name": "everything",
+      "manager": "ambit-controller",
+      "subresource": "",
+      "fields": [
+        "metadata.labels.app.kubernetes.io/managed-by",
+        "metadata.ownerReferences[{\"uid\":\"00000000-0000-0000-0000-000000000001\"}]",
+        "spec.image",
+        "spec.proxyPort",
+        "spec.transport"
+      ]
+    }
+  ]
+}

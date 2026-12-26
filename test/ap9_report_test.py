@@ -1577,6 +1577,24 @@ def test_controller_fields(tmp):
     d3 = load(out3)
     check(d3["restored"] is False and any("required object AgentgatewayPolicy/ambit-access-log" in m for m in d3["missing"]),
           f"required access-log object: {d3}")
+    # Kubernetes can keep two entries for one object and manager (Apply and Update): their fields are joined.
+    out4 = os.path.join(tmp, "ctrl-two.json")
+    run("controller-fields-check", "--before", f"{FIX}/controller-before-two-entries.json",
+        "--after", f"{FIX}/controller-after-two-entries.json", "--out", out4)
+    d4 = load(out4)
+    check(d4["restored"] is True and d4["recorded_objects"] == 2 and d4["missing"] == [], f"two entries are joined: {d4}")
+    # A recorded field that is in neither entry is still lost.
+    after = load(f"{FIX}/controller-after-two-entries.json")
+    for e in after["snapshot"]:
+        e["fields"] = [f for f in e["fields"] if f != "spec.image"]
+    af = os.path.join(tmp, "ctrl-two-lost.json")
+    open(af, "w", encoding="utf-8").write(json.dumps(after))
+    out5 = os.path.join(tmp, "ctrl-two-lost-check.json")
+    run("controller-fields-check", "--before", f"{FIX}/controller-before-two-entries.json", "--after", af, "--out", out5)
+    d5 = load(out5)
+    check(d5["restored"] is False and d5["missing"] == [
+        "MCPServer/everything: 1 field path(s) no longer owned by ambit-controller: spec.image"],
+          f"a field in neither entry is lost: {d5}")
     # Keyed list entries keep their selector in the path: two selectors do not collapse into one path.
     fields = {"f:spec": {"f:rules": {
         "k:{\"key\":\"tier\",\"operator\":\"In\",\"values\":[\"gold\"]}": {"f:expression": {}},

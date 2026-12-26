@@ -103,6 +103,8 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.10.0", "To the release where the guard uses the newest tool list (0.10.0)"},
 	{"0.11.0", "To the release where approve and deny need the request UID (0.11.0)"},
 	{"0.11.0", "To the release where the Gateway passes to Dex only what the sign-in uses (0.11.0)"},
+	{"0.11.0", "To the release with ClickHouse 26.3.84.3 (0.11.0)"},
+	{"0.11.0", "To the release with ToolHive 0.82.0 and the ToolHive registry API v1.10.0 (0.11.0)"},
 }
 
 type upgradeFlags struct {

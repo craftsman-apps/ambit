@@ -3182,12 +3182,12 @@
       },
       "products": [
         {
-          "@id": "pkg:oci/thv-registry-api@sha256:3586e14cd5c0172ce17d476a79fc721e747d11b240bdad4a76e146fdce66169c?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
+          "@id": "pkg:oci/thv-registry-api@sha256:ce35f943e056f207a6662ed7d7f39f3e77ca1d522021938bfb64cb4423958411?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
         }
       ],
       "status": "not_affected",
-      "justification": "vulnerable_code_not_present",
-      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
     },
     {
       "vulnerability": {
@@ -3195,12 +3195,12 @@
       },
       "products": [
         {
-          "@id": "pkg:oci/thv-registry-api@sha256:3586e14cd5c0172ce17d476a79fc721e747d11b240bdad4a76e146fdce66169c?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
+          "@id": "pkg:oci/thv-registry-api@sha256:ce35f943e056f207a6662ed7d7f39f3e77ca1d522021938bfb64cb4423958411?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
         }
       ],
       "status": "not_affected",
-      "justification": "vulnerable_code_not_present",
-      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
     },
     {
       "vulnerability": {

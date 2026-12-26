@@ -1,0 +1,1 @@
+- **ToolHive 0.82.0** (operator, proxy runner, vMCP and CRDs) and the **ToolHive registry API v1.10.0**. The proxy of every image MCP server restarts once and open MCP sessions end; the `VirtualMCPServer` and `MCPExternalAuthConfig` CRDs gain the optional field `upstreamProviders[].displayName`.

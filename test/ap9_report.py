@@ -2721,7 +2721,7 @@ def controller_fields_check(before, after):
 
     after_map = {}
     for e in after.get("snapshot", []):
-        after_map[key(e)] = set(e.get("fields", []))
+        after_map.setdefault(key(e), set()).update(e.get("fields", []))
     missing = []
     objects = set()
     recorded_fields = 0

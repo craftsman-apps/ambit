@@ -1,4 +1,35 @@
 {
+  "0.11.0": {
+    "objective": "Ambit 0.11.0 repairs a broken tool server connection by itself, and people see their own budget.",
+    "better": [
+      {
+        "before": "After a restart, some MCP (tool) servers refused calls until a person restarted the helper in front of them",
+        "now": "Ambit tests the server and restarts that helper by itself; some rare cases still need a command"
+      },
+      {
+        "before": "A person who was not an admin could not see their own budget",
+        "now": "A person sees their own use and when each limit starts again"
+      },
+      {
+        "before": "An approval or denial of a request for a new server named only that request's name",
+        "now": "It counts only for the request that was shown on screen"
+      },
+      {
+        "before": "ToolHive 0.81.0, ClickHouse 26.3.83.10",
+        "now": "ToolHive 0.82.0, ClickHouse 26.3.84.3"
+      }
+    ],
+    "fixes": [
+      "**Upgrades:** `ambit upgrade` no longer reports success when a version tag in your settings keeps the old console running ([#1293](https://github.com/craftsman-apps/ambit/issues/1293)).",
+      "**Budgets page:** a group name with `_` can no longer show one group's total as a person on another group's card ([#1259](https://github.com/craftsman-apps/ambit/issues/1259)).",
+      "**Approvals:** a decision can no longer apply to a request that replaced the one you read ([#1247](https://github.com/craftsman-apps/ambit/issues/1247)).",
+      "**Agents:** the console says that an agent needs a new server in its own list too ([#1269](https://github.com/craftsman-apps/ambit/issues/1269))."
+    ],
+    "beforeUpgrade": [
+      "**Scripts that approve or deny** server requests must send the request's `uid` (its unique ID).",
+      "**Open tool sessions end:** the proxies of MCP servers that run from an image restart once."
+    ]
+  },
   "0.10.0": {
     "objective": "Ambit 0.10.0 adds week and month dollar budgets with cost messages, a page for each person and app, and one MCP version for all clients.",
     "better": [

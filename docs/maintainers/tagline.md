@@ -37,8 +37,5 @@ These have the current headline:
   To make the PNG, open the SVG in Chrome at 1280 × 640 with Hanken Grotesk 600 and Martian Mono 400 loaded
   (`site/node_modules/@fontsource/*/files/*-latin-*-normal.woff2`) and take a screenshot; without those fonts the text
   falls back to a system font.
-
-These still have the old headline "The enterprise control proxy for AI agents" (they change in the 0.11.0 release pull request; remove a place from this list when you change it):
-
 - `charts/ambit/Chart.yaml`: `description`.
 - `scripts/npm/publish.mjs`, `scripts/homebrew/formula.mjs`, `scripts/scoop/manifest.mjs` (and its test), `scripts/winget/manifest.mjs`: the package descriptions.

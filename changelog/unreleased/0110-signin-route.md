@@ -1,1 +1,0 @@
-- The Gateway passes to Dex only the methods and parameters that Ambit's sign-in uses. A request with another method, an unknown or undecodable parameter name or an address longer than the limit is refused by the Gateway and does not reach Dex; a normal sign-in is unchanged. `docs/upgrading.md` says how to see a refusal.

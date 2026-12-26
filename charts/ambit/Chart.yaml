@@ -1,6 +1,6 @@
 apiVersion: v2
 name: ambit
-description: The enterprise control proxy for AI agents, built on agentgateway.
+description: The AI gateway stack for enterprises, built on agentgateway.
 type: application
 version: 0.0.1
 appVersion: 0.0.1

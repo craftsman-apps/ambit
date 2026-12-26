@@ -5,7 +5,9 @@
   </picture>
 </p>
 
-<p align="center"><b>The enterprise control proxy for AI agents</b><br>Give each agent an owner, allowed tools, an audit trail, and a kill switch.</p>
+<p align="center"><b>The AI gateway stack for enterprises.</b><br>Assembled, tested and security-reviewed.<br>Open source. No paid edition.</p>
+
+<p align="center">Give each agent an owner, allowed tools, an audit trail, and a kill switch.</p>
 
 <p align="center"><a href="https://github.com/craftsman-apps/ambit/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/craftsman-apps/ambit?sort=semver"></a> <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/github/license/craftsman-apps/ambit"></a> <a href="https://ambitproject.dev/docs/"><img alt="Documentation: ambitproject.dev" src="https://img.shields.io/badge/docs-ambitproject.dev-blue"></a> <a href="https://scorecard.dev/viewer/?uri=github.com/craftsman-apps/ambit"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/craftsman-apps/ambit/badge"></a> <a href="https://www.bestpractices.dev/projects/18515"><img alt="OpenSSF Best Practices" src="https://www.bestpractices.dev/projects/18515/badge"></a> <a href="#status-alpha"><img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-orange"></a></p>
 
@@ -13,56 +15,62 @@
   <a href="https://ambitproject.dev/docs/">Documentation</a> ·
   <a href="https://ambitproject.dev/docs/quick-start">Quick start</a> ·
   <a href="https://ambitproject.dev/docs/install">Install on your cluster</a> ·
+  <a href="https://ambitproject.dev/stack">The stack</a> ·
+  <a href="https://ambitproject.dev/compare">Compare</a> ·
+  <a href="https://ambitproject.dev/proven">Ambit Proven</a> ·
   <a href="https://ambitproject.dev/faq">FAQ</a> ·
-  <a href="https://ambitproject.dev/docs/mcp-gateway">What is an MCP gateway?</a> ·
-  How Ambit compares with <a href="https://ambitproject.dev/docs/compare/litellm">LiteLLM</a> and <a href="https://ambitproject.dev/docs/compare/agentgateway">agentgateway</a> ·
   <a href="SECURITY.md">Security</a>
 </p>
 
 ## What Ambit is
 
-Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (on by default) and a kill switch (experimental).
+Ambit is an open-source AI gateway stack for enterprises, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (on by default) and a kill switch (experimental).
 
-Ambit is a self-hosted gateway, built on agentgateway, ToolHive and other open-source projects, that controls a company's use of AI. It decides who may use which AI models and which work apps (through MCP), sets spending limits, keeps an audit record, and removes access when someone leaves the company.
+Ambit installs [agentgateway](https://agentgateway.dev), [ToolHive](https://github.com/stacklok/toolhive), Dex, Valkey and ClickHouse in your cluster and joins them; you can read and change each part. agentgateway handles the traffic and ToolHive runs the MCP servers. Ambit adds identity-provider access rules, a console, per-person app sign-in, budgets, audit and offboarding.
 
-Ambit is built on agentgateway: a self-hosted control proxy that helps a company monitor, limit and audit the AI agents that call its tools. Each agent has an owner, a list of the tools it may use, and its own keys. With audit on (it is on by default, and delivery of records is best effort), every call is recorded with the agent and its owner, and an admin can export evidence of a stop. An admin, or the owner of a person's agent, can stop the agent (the kill switch is experimental, and its stop time was measured only on a test cluster). Agents on hosted platforms that can call an HTTPS MCP address with an API key in the `x-api-key` or `Authorization: Bearer` header (the guides cover Grok Bot and Copilot Studio as examples) can connect through an optional public front door. Agents and the front door are experimental in 0.11.x, and the request shapes are tested on a test cluster, not yet with a live platform account.
+## Why you need it
 
-[agentgateway](https://agentgateway.dev) handles the traffic and [ToolHive](https://github.com/stacklok/toolhive) runs the MCP servers. Ambit adds identity-provider access rules, a console, per-person app sign-in, budgets, audit and offboarding, in one Helm chart.
-
-## Why Ambit
+AI agents now call company tools. Ambit answers four questions about them.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/ambit-why-dark.svg">
-  <img alt="Without Ambit: User01, User04 and User02 share one team API key and call models directly, an AI agent reaches work apps through a shared service account, User02's key still works after they left, there is no record and the cost appears on next month's bill. With Ambit: everyone passes the Ambit gateway, which checks who they are, what they may use and their daily limit, records every call, and refuses User02." src="docs/assets/brand/ambit-why.svg" width="100%">
+  <img alt="Without Ambit: User01, User04 and User02 share one team API key and call models directly, an AI agent reaches work apps through a shared service account, User02's key still works after they left, there is no record and the cost appears on next month's bill. With Ambit: everyone passes the Ambit gateway, which checks who they are and what they may use. The agent has its own key, an owner and a list of allowed tools. Optional budgets limit each team and person per day, week or month. With audit on (default), every call is recorded, refusals too; delivery is best effort. User02's access stops within seconds of the SCIM deactivation. You can stop one agent (experimental)." src="docs/assets/brand/ambit-why.svg" width="100%">
 </picture>
 
-| Without Ambit | With Ambit |
-|---|---|
-| Each team shares one provider API key, copied into scripts and laptops. | People sign in, or use a personal API key. Provider keys stay inside Ambit. |
-| Anyone who has the key can use any model. | Access rules based on your identity provider's groups decide which models and MCP servers each team may use. |
-| AI agents connect to work apps on their own, often through one shared service account. | Every MCP call passes one gateway. People connect their own app accounts, tools are checked, and personal data in results is masked. |
-| The cost shows up on next month's bill. | Daily limits per group and per person, in requests or in dollars. |
-| Nobody can say who sent what to which model. | With audit on (the default since 0.9.0), every call is recorded with the person who made it, refusals included; delivery of records is best effort. |
-| Someone leaves, and their keys work until someone remembers to rotate them. | The identity provider disables them, and their keys, sessions and app sign-ins stop at once. |
+- **Who owns this agent, and what can it touch?** A named owner, its own key and a list of allowed tools. You can stop it on every gateway. Agents are experimental, and the stop time of the kill switch was measured only on a test cluster. [Agent control](https://ambitproject.dev/agent-control)
+- **Which models and tools may each team use?** Rules from your company groups, and budgets per day, week or month. When a request needs approval, a different person must approve it; nobody approves their own request. An admin can still add a server directly. [Models, tools and budgets](https://ambitproject.dev/access)
+- **A person left. Do their keys still work?** One SCIM deactivation ends their sessions and keys, and stops the agents that act as them. [Sign-in and offboarding](https://ambitproject.dev/sign-in)
+- **What did the agent do?** Every call that reaches a gateway is recorded when audit is on (the default), refusals too; delivery is best effort. Prompts and answers are stored only if an admin opens a capture window. [Audit trail](https://ambitproject.dev/audit-trail)
+
+## How Ambit is different
+
+The whole stack, in your own cluster. The parts are free; joining them is the work. Ambit pins a version of every part and tests the parts together.
+
+See [the full comparison](https://ambitproject.dev/compare), how Ambit compares with [LiteLLM](https://ambitproject.dev/docs/compare/litellm) and [agentgateway](https://ambitproject.dev/docs/compare/agentgateway), and [What is an MCP gateway?](https://ambitproject.dev/docs/mcp-gateway)
 
 ## Architecture
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/ambit-architecture-dark.svg">
-  <img alt="Request path: clients call one Ambit gateway, built on agentgateway, which checks the caller and their access, asks the budget service, guard, token broker and router as needed, then forwards to AI models or MCP servers and sends audit records through the OpenTelemetry Collector to ClickHouse. Setup: your identity provider signs people in through Dex and reports leavers to the console by SCIM; admins use the console, which stores Ambit objects; ambit-controller turns them into gateway configuration." src="docs/assets/brand/ambit-architecture.svg" width="100%">
+  <img alt="Request path: people, coding agents and bots on hosted platforms (experimental, through the front door) call the Ambit gateway, built on agentgateway, which checks the caller and their access, asks the budget service (optional), guard (optional), token broker and router when needed, then forwards to AI models or MCP servers and sends audit records through the OpenTelemetry Collector to ClickHouse. Setup: your identity provider signs people in through Dex and reports leavers to the console by SCIM; admins use the console, which stores Ambit objects; ambit-controller turns them into gateway configuration." src="docs/assets/brand/ambit-architecture.svg" width="100%">
 </picture>
 
 Blue is the path every request takes; grey is how admins and your identity provider set things up.
 
 ## Features
 
-- **Approved models for coding tools.** Claude Code, Cursor and SDKs call your models through one address, with a personal API key or a token from your identity provider.
-- **Models per team.** Access rules map identity-provider groups to models. Once a rule exists for a model or tool, access is denied unless a rule allows it.
+- **Approved models for coding tools.** Claude Code, Cursor and SDKs call your models through one address, with a personal API key or a token from your identity provider. Model provider keys stay inside Ambit.
+- **Denied unless allowed.** In enforcing mode, a new person, key or agent reaches no model and no tool until a rule allows it.
 - **MCP servers with per-person sign-in.** People connect their own account to an app (for example GitHub or Slack). An admin chooses which tools of each MCP server a group may call.
-- **Budgets.** Daily limits per group and per person, in requests and in estimated dollars.
-- **Offboarding.** When the identity provider deactivates someone, Ambit revokes their sessions, API keys and stored app grants.
+- **Budgets.** Limits per group and per person, in requests per day or minute and estimated dollars per day, week or month, once `limits.enabled` is true.
+- **Masking.** Personal data in the results of MCP tools is masked only when the guard is on (`protection.enabled`); it is off by default, and [errors and notifications are not masked](https://ambitproject.dev/docs/concepts#masking).
+- **Offboarding.** Ambit also asks each app vendor to revoke the person's stored app grants; [some vendors cannot be asked](https://ambitproject.dev/sign-in).
+- **Stopping an agent (experimental).** An admin, or the owner of a person's agent, can stop it, and an admin can export evidence of the stop.
+- **Agents on hosted platforms (experimental).** An optional public front door lets agents connect when they can call an HTTPS MCP address with an API key in the `x-api-key` or `Authorization: Bearer` header. The guides cover Grok Bot and Copilot Studio as examples; the request shapes are tested on a test cluster, not yet with a live platform account.
 
-With audit on (the default since 0.9.0; delivery of records is best effort), every call is kept in an audit log with the person who made it, refusals included, and shown in the console.
+## Ambit Proven
+
+Security and speed, measured. Attack tests, measurements and supply-chain checks, with every result published. See [Ambit Proven](https://ambitproject.dev/proven).
 
 ## Quick start
 
@@ -75,6 +83,14 @@ ambit local up
 
 `ambit local up` creates a local kind cluster, installs Ambit for testing only (plain HTTP, one gateway replica), adds a model and an access rule, makes a first call, and prints the console address and the sign-in.
 The [full guide](https://ambitproject.dev/docs/quick-start) has the other install methods (PowerShell, npm, `go install`) and the next steps.
+
+On [your own cluster](https://ambitproject.dev/docs/install) you need Kubernetes 1.30 or later, DNS names, a TLS certificate and your identity provider:
+
+```sh
+ambit init                      # writes values.yaml; create the Secrets it names
+ambit install -f values.yaml
+ambit check
+```
 
 ## Status: Alpha
 

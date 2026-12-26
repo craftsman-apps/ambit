@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {load} from 'cheerio';
 import {readReports, provenNumbers} from './proven-lib.mjs';
+import {latencyAnswer} from '../src/data/faq.ts';
 
 // Owner rule (2026-12-22): nothing in the pull request says how often or for which releases Ambit Proven runs. The pages show reports and
 // results only. A patch release may link the report of its minor release. A sentence about Ambit Proven, its checks, its measurements or
@@ -68,17 +69,15 @@ test('the FAQ, the site description, llms.txt and the docs do not say when Ambit
   }
 });
 
-// The FAQ names the report that its latency numbers come from (0.9.0) and the test reads that report, so the numbers stay true when a newer
-// report exists. A report without the measurements (null ranges) is a failure of this test, not a crash.
-test('the FAQ latency numbers are the ones of the Ambit Proven report that it names, and no laptop number', () => {
-  const faq = readFileSync(new URL('../src/data/faq.ts', import.meta.url), 'utf8');
-  const named = /Ambit Proven report of (\d+\.\d+\.\d+)/.exec(faq)?.[1];
-  assert.ok(named, 'the FAQ latency answer names its report');
-  const found = readReports(new URL('../src/data/proven/', import.meta.url).pathname).find((r) => r.version === named);
-  if (!found) return;   // the report was removed from the site: nothing to compare with
-  const n = provenNumbers(found.report);
-  assert.ok(n.modelMs && n.mcpMs, `the report of ${named} has no latency measurements`);
-  assert.ok(faq.includes(`${n.modelMs.min.toFixed(1)} to ${n.modelMs.max.toFixed(1)} ms at the median to a model call`));
-  assert.ok(faq.includes(`${n.mcpMs.min.toFixed(1)} to ${n.mcpMs.max.toFixed(1)} ms at the median to an MCP tool call`));
-  assert.ok(faq.includes('GitHub-hosted runner') && !/1\.3 ?ms/.test(faq));
+// The FAQ latency answer is built from the newest Ambit Proven report in src/data/proven, so the numbers stay true when a
+// newer report exists. A report without the measurements (null ranges) is a failure, not a crash.
+test('the FAQ latency numbers are the ones of the newest Ambit Proven report, and no laptop number', () => {
+  const [newest] = readReports(new URL('../src/data/proven/', import.meta.url).pathname);
+  const n = provenNumbers(newest.report);
+  assert.ok(n.modelMs && n.mcpMs, `the report of ${newest.version} has no latency measurements`);
+  const answer = latencyAnswer(n);
+  assert.ok(answer.includes(`Ambit Proven report of ${newest.version}`));
+  assert.ok(answer.includes(`${n.modelMs.min.toFixed(1)} to ${n.modelMs.max.toFixed(1)} ms at the median to a model call`));
+  assert.ok(answer.includes(`${n.mcpMs.min.toFixed(1)} to ${n.mcpMs.max.toFixed(1)} ms at the median to an MCP tool call`));
+  assert.ok(answer.includes('GitHub-hosted runner') && !/1\.3 ?ms/.test(answer));
 });

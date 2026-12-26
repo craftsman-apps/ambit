@@ -5,7 +5,7 @@ description: Ambit is built on agentgateway. What agentgateway does alone and wh
 
 # Ambit vs agentgateway
 
-**Short answer.** Ambit is built on agentgateway. agentgateway moves the traffic to models and MCP tools and checks tokens. Ambit adds what a company needs around it: access rules from your identity provider, a console, agents with owners and scopes, per-person app sign-in, budgets, an audit log, offboarding, and ToolHive to run MCP servers, in one Helm chart. If you use agentgateway alone, you write and run those parts yourself. Ambit is alpha software.
+**Short answer.** Ambit is built on agentgateway. agentgateway moves the traffic to models and MCP tools and checks tokens. Ambit adds what a company needs around it: access rules from your identity provider, a console, agents with owners and scopes, per-person app sign-in, budgets, an audit log, offboarding, and ToolHive to run MCP servers. If you use agentgateway alone, you write and run those parts yourself. Ambit is alpha software.
 
 **How this page was made.** The statements about agentgateway were compared on **2026-11-30** from its public documentation, and each one has a source link. They have not been checked again since. Documentation changes, so open the source before you rely on a row. "Not found" and "not in the docs" mean that the documentation we read does not show it, not that it cannot be built. If you see a mistake, [open an issue](https://github.com/craftsman-apps/ambit/issues).
 

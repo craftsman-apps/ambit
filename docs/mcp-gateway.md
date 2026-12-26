@@ -15,6 +15,12 @@ MCP is the Model Context Protocol, an open protocol with which an AI agent calls
 - **An LLM gateway** sits between your applications and model providers such as OpenAI or Anthropic. It gives people one address, keeps the provider keys, counts use and applies budgets. It handles calls to models, not calls to tools.
 - **An MCP gateway** handles calls to tools. Many products do both jobs, with one set of identities and one record. Ambit is both: an MCP gateway and an LLM gateway.
 
+## MCP gateway and MCP registry
+
+An MCP registry is a list of MCP servers: their names, where to get them, and which ones your company has approved. It answers "which servers exist, and which may we use?". An MCP gateway is in the path of each call. It answers "may this caller use this tool now?", and it records the answer. A registry alone does not stop a call, because an agent that knows a server's address can still call it directly.
+
+Many companies want both. In Ambit, a person asks for a server, a different person approves it, and from then on calls go through the gateway. An admin can also add a server directly, with no request and no second person.
+
 ## The six jobs of a gateway for AI agents
 
 1. **Identify.** Every call carries a key or a token. The gateway turns it into a person or an agent, with an owner.
@@ -32,7 +38,7 @@ MCP is the Model Context Protocol, an open protocol with which an AI agent calls
 4. **What happens when a tool changes?** Is a changed or new tool hidden until someone approves it again?
 5. **Whose account does the tool use?** Does each person connect their own account to an app, or does the agent borrow a shared one?
 6. **What is recorded, and is recording on?** Is a refused call recorded, with the reason? Does the record say who made the call? Is recording on by default? Can records be lost?
-7. **Can you limit cost?** Is there a daily limit per team and per person, and what happens at the limit?
+7. **Can you limit cost?** Is there a limit per team and per person, and what happens at the limit?
 8. **How do you stop one agent?** And how do you know the stop took effect on every gateway, and how many calls were accepted after you asked?
 9. **What happens when a person leaves?** Are their keys, sessions and app sign-ins ended, and can you show it?
 10. **Who runs it, and how mature is it?** Does it run in your cluster or only as a hosted service? What does it add to each call, how was that measured, and what has not yet been tested with live accounts?
@@ -51,7 +57,7 @@ Ambit answers the 10 questions like this. Each answer has its condition, and eac
 | 4 | When the guard is on, Ambit keeps each tool's definition when it first sees it; a changed or new tool is hidden until an admin approves it again. For a server with per-person sign-in, an admin first picks a tool reader ([The tool reader](presets.md#the-tool-reader)). |
 | 5 | People connect their own app accounts. See [MCP servers and apps](presets.md). |
 | 6 | Every call that reaches a gateway, refusals included, once audit is on (it is on by default). Delivery is best effort. See [Audit](audit.md). |
-| 7 | When budgets are on (`limits.enabled`), daily budgets per group and per person for model requests, in requests or estimated dollars; a request already in progress can take a dollar limit over its cap. See [Set spending limits](guides/spending-limits.md). |
+| 7 | When budgets are on (`limits.enabled`), budgets per group and per person for model requests, in requests per day or minute or estimated dollars per day, week or month; a request already in progress can take a dollar limit over its cap. See [Set spending limits](guides/spending-limits.md). |
 | 8 | Stop agent (experimental): Stopped shows only after every gateway confirmed, and a call already on its way can still be accepted until then; the calls accepted after the request are counted when audit is on. See [Agents](agents.md#stopping-an-agent). |
 | 9 | SCIM offboarding ends sessions and keys, revokes app grants where the provider has a revocation address, and the export lists the calls accepted afterwards (from the audit records, so audit must be on). See [Offboard someone who leaves](guides/someone-leaves.md). |
 | 10 | Open source (Apache-2.0), self-hosted on Kubernetes only, alpha. About 1.3 ms added at the median to a model call with a personal key, at 10 requests per second on a test cluster; the method is in [Performance](performance.md). Hosted platforms are not yet tested with live accounts. |

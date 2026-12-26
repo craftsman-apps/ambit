@@ -1,20 +1,31 @@
 // The questions and answers of the FAQ page (/faq). One source: the visible text and the FAQPage
 // structured data are both made from this list, so they cannot differ (Google asks that markup matches the page).
 // Answers use two marks: [text](address) for a link (an address that starts with / is a page of this site) and `code`.
-// Update at each release: the answers that name "0.8.x" or the experimental features, and "Does Ambit store our prompts?".
+// Update at each release: the answers that name "0.10.x" or the experimental features, and "Does Ambit store our prompts?".
 // Rules for the text: each claim keeps its condition in the same sentence (audit is on by default; agents, the kill
 // switch and the front door are experimental; numbers are measured on a test cluster); a claim about another product
 // has a source link and a date; no "compliant" and no "certified".
 // This file holds plain data and functions, with no JSX, so that the tests in site/scripts can load it with Node.
 
+import {reportPath} from './ambit-proven.ts';
+
 export type Item = {id: string; q: string; a: string[]};
 export type Group = {id: string; title: string; items: Item[]};
 
-export const GROUPS: Group[] = [
+export type ProvenLatency = {version: string; modelMs: {min: number; max: number} | null; mcpMs: {min: number; max: number} | null};
+
+export function latencyAnswer(p: ProvenLatency): string {
+  if (!p.modelMs || !p.mcpMs) throw new Error('the Ambit Proven report has no latency measurements');
+  const ms = (r: {min: number; max: number}) => `${r.min.toFixed(1)} to ${r.max.toFixed(1)} ms`;
+  return `A little. In the Ambit Proven report of ${p.version}, measured on a GitHub-hosted runner, Ambit added ${ms(p.modelMs)} at the median to a model call, and ${ms(p.mcpMs)} at the median to an MCP tool call through the guard. Real clusters differ: [the method](/docs/performance) shows how to measure it on yours.`;
+}
+
+export function faqGroups(p: ProvenLatency): Group[] {
+  return [
   {id: 'basics', title: 'The basics', items: [
     {id: 'what-is-ambit', q: 'What is Ambit?', a: [
-      'Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (on by default) and a kill switch (experimental). It is alpha software under Apache-2.0.',
-      'It is built on agentgateway and ToolHive and installs with one Helm chart. [What is an MCP gateway?](/docs/mcp-gateway) explains the idea.']},
+      'Ambit is an open-source AI gateway stack for enterprises, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (on by default) and a kill switch (experimental). It is alpha software under Apache-2.0.',
+      'It is built on agentgateway and ToolHive and installs with two Helm charts, `ambit-crds` and `ambit`. [What is an MCP gateway?](/docs/mcp-gateway) explains the idea.']},
     {id: 'free', q: 'Is Ambit free?', a: [
       'Yes. Ambit is open source under Apache-2.0, including every feature. There is no paid edition. You run it on your own infrastructure, so you pay for that infrastructure.']},
     {id: 'kubernetes', q: 'Does it need Kubernetes?', a: [
@@ -24,7 +35,7 @@ export const GROUPS: Group[] = [
   ]},
   {id: 'home', title: 'Common questions', items: [
     {id: 'vs-why-litellm', q: 'Why not just LiteLLM?', a: [
-      'Use LiteLLM when your need is one API to many models, with spend per team. It is one container and PostgreSQL, supports more providers (140+) and sells support. Use Ambit when you need the whole stack around the gateway: MCP servers in your cluster, company sign-in, budgets, audit, and an owner and a stop for each agent, all under Apache-2.0.',
+      'Use LiteLLM when your need is one API to many models, with spend per team. It is one container and PostgreSQL, supports more providers (140+) and sells support. Use Ambit when you need the whole stack around the gateway: MCP servers in your cluster, company sign-in, budgets, audit, and an owner and a stop (experimental) for each agent, all under Apache-2.0.',
       'In LiteLLM, SSO for more than 5 users, SCIM and admin-change audit logs need the Enterprise licence ([source](https://docs.litellm.ai/docs/enterprise), read 2026-12-17). You can use both: Ambit can send model calls to a LiteLLM server.']},
     {id: 'agent-setup', q: "Can't I have an AI agent set this up for me?", a: [
       'Yes: an AI agent can write a setup for a gateway, an MCP runtime, sign-in and audit in an afternoon. It cannot give you the checks: a security review of the joins, a load test, and tests of the joins between eight projects. Ambit does those once for every user and publishes what exists (advisories, measured latency, upgrade tests and, from 0.9.0, the Ambit Proven reports).',
@@ -36,9 +47,9 @@ export const GROUPS: Group[] = [
     {id: 'audit-default', q: 'Is the audit log on by default?', a: [
       'Yes. Audit is on by default, including in the bare Helm chart (`evidence.enabled: true`); `ambit init` proposes it on, and `ambit local up` turns it on. You can turn it off with `evidence.enabled: false`; `ambit check --production` fails while it is off. Delivery of records is best effort: records can be dropped under load.']},
     {id: 'vs-obot', q: 'How is Ambit different from Obot?', a: [
-      'Both are open source and self-hosted, with an MCP gateway, an LLM gateway, SCIM (Okta, Entra and OneLogin for Obot) and an audit log. Obot is broader: hosted MCP servers, a catalog of 200+ servers and a hosted option. Its Community edition is free for up to 100 users; Cloud and Enterprise are paid. Ambit adds a stop for each agent that is confirmed on every gateway, an offboarding export that counts recorded calls attributed to the person from five seconds after offboarding (audit is on by default), and has no paid edition. Source: [obot.ai](https://obot.ai/), [pricing](https://obot.ai/pricing/), read 2026-12-17.']},
+      'Both are open source and self-hosted, with an MCP gateway, an LLM gateway, SCIM (Okta, Entra and OneLogin for Obot) and an audit log. Obot is broader: hosted MCP servers, a catalog of 200+ servers and a hosted option. Its Community edition is free for up to 100 users; Cloud and Enterprise are paid. Ambit adds a stop for each agent (experimental) that is confirmed on every gateway, an offboarding export that counts recorded calls attributed to the person from five seconds after offboarding (audit is on by default), and has no paid edition. Source: [obot.ai](https://obot.ai/), [pricing](https://obot.ai/pricing/), read 2026-12-17.']},
     {id: 'versions', q: 'Which version of each part is in a release?', a: [
-      'Each release pins every part: the chart names the agentgateway and ToolHive versions, and every other image is pinned by digest. The stack page lists the version of each part pinned in the charts of this build; a version table on each release page, with the newest upstream version next to ours, is planned.']},
+      `Each release pins every part: the chart names the agentgateway and ToolHive versions, and every other image is pinned by digest. The stack page lists the version of each part pinned in the charts of this build; the [Ambit Proven report of ${p.version}](${reportPath(p.version)}) lists each part in the release next to the newest upstream version.`]},
     {id: 'aembit', q: 'Is Ambit the same as Aembit?', a: [
       'No. Aembit is a separate commercial company for workload and AI agent identity. Ambit is an open-source project at ambitproject.dev.']},
   ]},
@@ -70,11 +81,11 @@ export const GROUPS: Group[] = [
     {id: 'platforms', q: 'Does Ambit work with Claude.ai, Copilot Studio or Grok Bot?', a: [
       'The docs have setups for Grok Bot, Copilot Studio, AWS AgentCore, Cloudflare Agents and a shared Claude.ai team key, through the public front door, which is experimental; they are tested with the requests the platforms send, not yet with live accounts. See [How to connect hosted agents to your MCP gateway](/docs/front-door).']},
     {id: 'spend', q: 'How do I set spending limits per team?', a: [
-      'When budgets are on (`limits.enabled`, off until you set it), create a Budget for an identity-provider group. It limits what the whole group and each person in it may use per day of model requests, in requests or in estimated dollars, and refuses further requests with HTTP 429 until midnight UTC; a request already in progress can take a dollar limit over its cap. The dollar figure is an estimate from token counts and a price list; a streamed answer that ends without token counts is charged an estimate of them. Set a per-minute limit next to a dollar limit. See [How to set per-team LLM spending limits](/docs/guides/spending-limits).']},
+      'When budgets are on (`limits.enabled`, off until you set it), create a Budget for an identity-provider group. It limits what the whole group and each person in it may use in model requests: requests per day or per minute, and estimated dollars per day, week or month, and refuses further requests with HTTP 429 until the limit resets (midnight UTC for a day limit, the next Monday for a week limit, the next 1st for a month limit, or the next minute for a per-minute limit); a request already in progress can take a dollar limit over its cap. The dollar figure is an estimate from token counts and a price list; a streamed answer that ends without token counts is charged an estimate of them. Set a per-minute limit next to a dollar limit. See [How to set per-team LLM spending limits](/docs/guides/spending-limits).']},
   ]},
   {id: 'compare', title: 'How Ambit compares', items: [
     {id: 'vs-agentgateway', q: 'How is it different from agentgateway?', a: [
-      'Ambit is built on agentgateway. agentgateway moves the traffic and checks tokens. Ambit adds what a company needs around it: access rules from your identity provider, a console, agents with owners and scopes, per-person app sign-in, budgets, the audit log, and offboarding, in one Helm chart.',
+      'Ambit is built on agentgateway. agentgateway moves the traffic and checks tokens. Ambit adds what a company needs around it: access rules from your identity provider, a console, agents with owners and scopes, per-person app sign-in, budgets, the audit log, and offboarding.',
       'On deny by default: agentgateway\'s tool access page says "By default, all tool access is allowed" and shows how to limit it with CEL rules ([source](https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/), read on 2026-12-17). A stop is by hand: revoke the agent\'s JWT, lower its rate limit or scale the gateway to zero ([source](https://agentgateway.dev/blog/2026-02-21-kill-switch/), read on 2026-12-17); in the pages we read there is no agent owner or confirmation. "Not found" means the documentation we read does not show it, not that it cannot be built.']},
     {id: 'vs-litellm', q: 'How is it different from LiteLLM, and is it an open-source alternative?', a: [
       'LiteLLM is an older and wider AI gateway, and it is open source too, with an Enterprise tier. It lists 140+ model providers ([source](https://www.litellm.ai/), read on 2026-12-17), and its documentation says that SSO is free for up to 5 users while SCIM and the audit log of admin changes need Enterprise ([source](https://docs.litellm.ai/docs/enterprise), read on 2026-12-17). Ambit is narrower: it is built for Kubernetes, denies models and tools by default, keeps every feature under one open licence, and focuses on MCP tools, agents and evidence for auditors.',
@@ -86,13 +97,14 @@ export const GROUPS: Group[] = [
     {id: 'experimental', q: 'What is experimental?', a: [
       'In 0.11.x: agents, the public front door for hosted platforms, OAuth sign-in, the injection guard and the Sessions API. They may change in a later release, with a note in the upgrade guide. They do not change without a note inside 0.11.x. The rest of Ambit is alpha: the API is `v1alpha1`.']},
     {id: 'latency', q: 'Does Ambit slow down calls?', a: [
-      'A little. In the Ambit Proven report of 0.9.0, measured on a GitHub-hosted runner, Ambit added 0.8 to 1.5 ms at the median to a model call, and 2.1 to 3.1 ms at the median to an MCP tool call through the guard. Real clusters differ: [the method](/docs/performance) shows how to measure it on yours.']},
+      latencyAnswer(p)]},
     {id: 'not-use', q: 'When should I not use Ambit?', a: [
       'Do not use Ambit if you need a hosted service, if you do not run Kubernetes, if you need a stable API today (the API is `v1alpha1` and can change between releases), or if one plain proxy for a single team or one provider is enough. Ambit also does not confine what an agent does on a machine; use a sandbox for that. See [What is an MCP gateway?](/docs/mcp-gateway#where-ambit-does-not-fit).']},
   ]},
-];
+  ];
+}
 
-export const ITEMS: Item[] = GROUPS.flatMap((g) => g.items);
+export const ITEMS = (p: ProvenLatency): Item[] => faqGroups(p).flatMap((g) => g.items);
 
 // The marks of an answer as parts: {text} | {text, href} | {text, code}. The page turns them into elements.
 export type Part = {text: string; href?: string; code?: boolean};
@@ -112,14 +124,14 @@ export function parts(answer: string): Part[] {
 // The same answer as plain text, for the structured data.
 export const plain = (answer: string): string => parts(answer).map((p) => p.text).join('');
 
-export function faqJsonLd(site: string): object {
+export function faqJsonLd(site: string, p: ProvenLatency): object {
   return {
     '@context': 'https://schema.org',
     '@type': 'FAQPage',
     '@id': `${site}/faq#faq`,
     url: `${site}/faq`,
     name: 'Ambit (ambitproject.dev): questions and answers',
-    mainEntity: ITEMS.map((i) => ({
+    mainEntity: ITEMS(p).map((i) => ({
       '@type': 'Question',
       name: i.q,
       acceptedAnswer: {'@type': 'Answer', text: i.a.map(plain).join(' ')},

@@ -6,7 +6,10 @@ Usage:
 
 Reads the pins in charts/ambit/values.yaml, charts/ambit/Chart.yaml (and the
 chart archives under charts/ambit/charts/ for the images those subcharts
-install), the Makefile, go.mod and Dockerfile. For each part it asks the
+install), the Makefile, go.mod and Dockerfile. It also reads the security
+advisories that the project of every direct Go module publishes on GitHub (some
+never reach a global database): one `gh api` call per project, and the releases
+only of a project with an advisory for our pin. For each part it asks the
 upstream project for releases and security advisories (GitHub releases and
 security advisories through `gh api`, Docker Hub tags, OSV for Go stdlib,
 and the Go release page), then writes one JSON file and one Markdown table.
@@ -25,7 +28,7 @@ the whole file for the release report):
       {
         "id": "image:docker.io/oryd/hydra",   // stable key: kind + name
         "name": "Ory Hydra",                  // display name
-        "kind": "image",                      // image | chart | crds | toolchain | base-image
+        "kind": "image",                      // image | chart | crds | toolchain | base-image | go-module
         "source": "charts/ambit/values.yaml:283",  // file:line or chart archive member
         "pinned": "v26.2.0",                  // pinned tag/version (for the console image with an empty tag: chart appVersion)
         "pinned_version": "26.2.0",           // normalised version, or null for a non-version tag
@@ -59,11 +62,17 @@ the whole file for the release report):
             "fixed_release": "v0.80.0",       // upstream release tag containing the fix, or null while waiting
             "day0": "2026-12-14",             // date of the first upstream release containing the fix, or null
             "days_since_day0": 2,             // today - day0 in whole days, or null
-            "waiting_on_upstream_since": null // published date when no fixed upstream release is published yet
+            "waiting_on_upstream_since": null, // published date when no fixed upstream release is published yet
+            "please_look": "text"             // only when the script cannot decide (unclear fixed version, pin or
+                                              // release): a maintainer reads it; it is never counted as fixed
           }
         ]
       }
-    ]
+    ],
+    "go_modules": {                           // direct Go modules without an entry in "parts"
+      "no_advisory": ["github.com/..."],      // read: no advisory of the project is for the pinned version
+      "not_read": { "golang.org/x/net": "reason" }
+    }
   }
 
 "days_since_day0" and "waiting_on_upstream_since" are exclusive: an advisory
@@ -387,6 +396,78 @@ def parse_go_mod(text: str) -> tuple[str, int] | None:
     return None
 
 
+def parse_go_requires(text: str) -> list[tuple[str, str, int]]:
+    """The direct requirements of go.mod as (module, version, line)."""
+    out: list[tuple[str, str, int]] = []
+    in_require = False
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if line.startswith("require ("):
+            in_require = True
+        elif line.startswith(")"):
+            in_require = False
+        # A line with "// indirect" does not end after the version.
+        m = re.match(r"^(require\s+|\s+)(\S+)\s+(v\S+)\s*$", line)
+        if m and (in_require or m.group(1).startswith("require")):
+            out.append((m.group(2), m.group(3), lineno))
+    return out
+
+
+# Module paths that do not start with github.com/ and keep their code on GitHub (and every sigs.k8s.io/ module).
+GO_VANITY_REPOS = {
+    "google.golang.org/grpc": "grpc/grpc-go",
+    "google.golang.org/protobuf": "protocolbuffers/protobuf-go",
+    "helm.sh/helm/v4": "helm/helm",
+    "go.opentelemetry.io/proto/otlp": "open-telemetry/opentelemetry-proto-go",
+    "k8s.io/klog/v2": "kubernetes/klog",
+    "k8s.io/utils": "kubernetes/utils",
+}
+
+
+def go_module_repo(module: str) -> str | None:
+    """owner/repo on GitHub where the module's project publishes its advisories, or None."""
+    if module in GO_VANITY_REPOS:
+        return GO_VANITY_REPOS[module]
+    if module.startswith("github.com/"):
+        return "/".join(module.split("/")[1:3])
+    if module.startswith("sigs.k8s.io/"):
+        return "kubernetes-sigs/" + module.split("/")[1]
+    return None
+
+
+def go_module_not_read(module: str) -> str | None:
+    """Why a module without a repository is not read, for the paths that are known."""
+    if module.startswith("golang.org/x/"):
+        return "the Go project publishes in the Go vulnerability database, which govulncheck reads in CI"
+    if module.startswith("k8s.io/") and module not in GO_VANITY_REPOS:
+        return "a publishing copy of kubernetes/kubernetes, which announces its advisories itself"
+    return None
+
+
+# The ecosystem is typed by hand: only a clear other one rules an entry out.
+OTHER_ECOSYSTEMS = ("actions", "composer", "erlang", "maven", "npm", "nuget", "pip", "pub", "rubygems", "rust", "swift")
+
+
+def go_vulnerability_names_module(vuln: dict, module: str, repo: str) -> bool:
+    package = vuln.get("package") or {}
+    if str(package.get("ecosystem") or "").lower() in OTHER_ECOSYSTEMS:
+        return False
+    name = str(package.get("name") or "").strip().lower()
+    name = name.removeprefix("https://").removeprefix("pkg.go.dev/").rstrip("/")
+    full = module.lower()
+    base = re.sub(r"/v\d+$", "", full)
+    # A module below the root of its repository has its own version numbers: only an advisory that names it counts.
+    nested = base.count("/") > 2 if base.startswith("github.com/") else base.startswith("go.opentelemetry.io/proto/")
+    if name == full or name.startswith(full + "/") or name == base:
+        return True
+    if nested:
+        return False
+    for path in (base, f"github.com/{repo}".lower()):
+        if name == path or name.startswith(path + "/"):
+            return not re.match(r"/v\d+(/|$)", name[len(path):])  # another major version
+    # No name, or a short one ("helm", "grpc-go"): the project itself. A different module path: not this module.
+    return "." not in name.split("/")[0]
+
+
 # ---------------------------------------------------------------------------
 # Sources (network; tests replace this class)
 
@@ -688,18 +769,25 @@ def version_in_range(pv: ParsedVersion, constraints: list[tuple[str, ParsedVersi
 
 
 def parse_patched_versions(text: str | None) -> list[ParsedVersion]:
+    """The fixed versions of an advisory. Empty when any part of the text cannot be read: unclear is never "fixed"."""
+    text = (text or "").strip(" ,")
     if not text:
         return []
+    # "1.2.0 1.1.3", "1.2.0, 1.1.3" and "v1.7.1+" (that version or later).
+    listed = [parse_version(word.removesuffix("+"), allow_major_only=True) for word in re.split(r"[\s,]+", text)]
+    if all(listed):
+        return listed
     out: list[ParsedVersion] = []
     for part in text.split(","):
-        parsed = _parse_range_clause(part) or ("=", part.strip())
-        op, raw_version = parsed
+        op, raw_version = _parse_range_clause(part) or ("=", part.strip())
         if op in ("<", "<="):
             continue
-        s = re.sub(r"^(>=|<=|==|>|<|=|\^|~>|~)\s*", "", raw_version.strip())
-        pv = parse_version(s, allow_major_only=True)
-        if pv is not None:
-            out.append(pv)
+        bare = re.sub(r"^(>=|<=|==|>|<|=|\^|~>|~)\s*", "", raw_version.strip()).removesuffix("+")
+        # ">1.2.0" says only that the fix is later than 1.2.0.
+        pv = None if op == ">" else parse_version(bare, allow_major_only=True)
+        if pv is None:
+            return []
+        out.append(pv)
     return out
 
 
@@ -763,6 +851,15 @@ def advisory_from_github(raw: dict, pin: ParsedVersion, project: str | None = No
     affected, fixed = github_advisory_matches(raw, pin, project)
     if not affected:
         return None
+    adv = _github_advisory(raw, fixed)
+    texts = (str(v.get("patched_versions") or "").strip() for v in raw.get("vulnerabilities") or [])
+    unclear = [t for t in texts if t and not parse_patched_versions(t)]
+    if fixed is None and unclear:
+        adv["please_look"] = f'fixed version given as "{unclear[0]}": please look'
+    return adv
+
+
+def _github_advisory(raw: dict, fixed: ParsedVersion | None) -> dict:
     aliases: list[str] = []
     if raw.get("cve_id"):
         aliases.append(str(raw["cve_id"]))
@@ -871,6 +968,7 @@ class Part:
     same_line: dict | None = None
     newest: dict | None = None
     advisories: list[dict] = dataclasses.field(default_factory=list)
+    not_read: str | None = None  # Go modules only: why the project's advisories were not read
 
     def to_json(self) -> dict:
         return {
@@ -1234,7 +1332,10 @@ def _advisories_for(part: Part, pin: ParsedVersion, sources: Sources, cache: dic
             cache[key] = sources.github_advisories(part.github)
         project = part.github.split("/")[-1] if part.github else None
         for raw in cache[key]:
-            adv = advisory_from_github(raw, pin, project)
+            if part.kind == "go-module":
+                adv = _go_module_advisory(raw, part, pin)
+            else:
+                adv = advisory_from_github(raw, pin, project)
             if adv and (adv["id"], adv["source"]) not in seen:
                 seen.add((adv["id"], adv["source"]))
                 out.append(adv)
@@ -1249,6 +1350,71 @@ def _advisories_for(part: Part, pin: ParsedVersion, sources: Sources, cache: dic
                 out.append(adv)
     out.sort(key=lambda a: (a.get("published") or "", a.get("id") or ""))
     return out
+
+
+def _go_module_advisory(raw: dict, part: Part, pin: ParsedVersion | None) -> dict | None:
+    named = [v for v in raw.get("vulnerabilities") or [] if go_vulnerability_names_module(v, part.name, part.github)]
+    if not named or raw.get("state") not in (None, "published"):
+        return None
+    if pin is None:
+        adv = _github_advisory(raw, None)
+        adv["please_look"] = f"the pin {part.pinned} cannot be compared with the advisory: please look"
+        return adv
+    return advisory_from_github({**raw, "vulnerabilities": named}, pin)
+
+
+def _set_fix_dates(advisories: list[dict], releases: list[Release], pin: ParsedVersion | None, today: datetime.date) -> None:
+    for adv in advisories:
+        fixed = parse_version(adv.get("fixed_version"))
+        rel = select_fix_release(releases, fixed, pin) if fixed else None
+        if rel and rel.date:
+            adv["fixed_release"] = rel.tag
+            adv["day0"] = rel.date
+            adv["days_since_day0"] = max(0, (today - datetime.date.fromisoformat(rel.date)).days)
+        else:
+            adv["waiting_on_upstream_since"] = adv["published"]
+
+
+def go_module_parts(root: Path) -> list[Part]:
+    gomod_path = root / "go.mod"
+    if not gomod_path.exists():
+        return []
+    parts = []
+    for module, version, line in parse_go_requires(gomod_path.read_text()):
+        pv = parse_version(version)
+        repo = go_module_repo(module)
+        parts.append(Part(
+            id=f"go-module:{module}", name=module, kind="go-module", source=f"go.mod:{line}", pinned=version,
+            pinned_version=pv, not_version_tag=pv is None, github=repo,
+            not_read=None if repo else go_module_not_read(module) or "no GitHub repository is known for this module path",
+        ))
+    return parts
+
+
+def enrich_go_module(part: Part, sources: Sources, today: datetime.date, cache: dict) -> None:
+    """Advisories first: a module without one costs one API call and no release list."""
+    if part.not_read:
+        return
+    pin = part.pinned_version
+    try:
+        advisories = _advisories_for(part, pin, sources, cache)
+    except (RuntimeError, OSError, ValueError):
+        part.not_read = f"the advisories of {part.github} could not be read"
+        return
+    if not advisories:
+        return
+    try:
+        releases = _releases_for(part, sources, cache)
+    except (RuntimeError, OSError, ValueError):
+        releases = []
+    if pin:
+        part.same_line = _release_summary(select_same_line(releases, pin))
+        part.newest = _release_summary(select_newest(releases))
+    _set_fix_dates(advisories, releases, pin, today)
+    for adv in advisories:
+        if adv["fixed_version"] and not adv["day0"]:
+            adv["please_look"] = f"fixed in {adv['fixed_version']}, no GitHub release of that version found: please look"
+    part.advisories = advisories
 
 
 def enrich_part(part: Part, sources: Sources, today: datetime.date, cache: dict | None = None) -> Part:
@@ -1281,19 +1447,7 @@ def enrich_part(part: Part, sources: Sources, today: datetime.date, cache: dict 
             a for a in advisories
             if a.get("fixed_version") or not a.get("published") or a["published"] >= part.pinned_date
         ]
-    for adv in advisories:
-        fixed_text = adv.get("fixed_version")
-        if fixed_text:
-            fixed = parse_version(fixed_text)
-            rel = select_fix_release(releases, fixed, pin) if fixed else None
-            if rel and rel.date:
-                adv["fixed_release"] = rel.tag
-                adv["day0"] = rel.date
-                adv["days_since_day0"] = max(0, (today - datetime.date.fromisoformat(rel.date)).days)
-            else:
-                adv["waiting_on_upstream_since"] = adv["published"]
-        else:
-            adv["waiting_on_upstream_since"] = adv["published"]
+    _set_fix_dates(advisories, releases, pin, today)
     part.advisories = advisories
     return part
 
@@ -1303,6 +1457,9 @@ def build_report(root: Path, sources: Sources, today: datetime.date, chart_files
     cache: dict = {}
     for part in parts:
         enrich_part(part, sources, today, cache)
+    for part in go_module_parts(root):
+        enrich_go_module(part, sources, today, cache)
+        parts.append(part)
     return parts
 
 
@@ -1313,10 +1470,22 @@ def _md_escape(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
+def _has_row(part: Part) -> bool:
+    """A direct Go module without an advisory is named in one list, not in a row of its own."""
+    return part.kind != "go-module" or bool(part.advisories)
+
+
+def _go_modules_without_row(parts: list[Part]) -> tuple[list[str], dict[str, str]]:
+    quiet = [p for p in parts if not _has_row(p)]
+    return [p.name for p in quiet if not p.not_read], {p.name: p.not_read for p in quiet if p.not_read}
+
+
 def _fix_cell(adv: dict) -> str:
     label = f"[{adv['id']}]({adv['url']})" if adv.get("url") else adv["id"]
     details = f"{adv['severity']}, published {adv['published']}"
-    if adv.get("fixed_version"):
+    if adv.get("please_look"):
+        details += f", {_md_escape(adv['please_look'])}"
+    elif adv.get("fixed_version"):
         if adv.get("day0"):
             details += (
                 f", fixed in {adv['fixed_version']}, release {adv['fixed_release']} on {adv['day0']}"
@@ -1347,8 +1516,8 @@ def render_markdown(parts: list[Part], today: datetime.date) -> str:
         date = f" ({rel['date']})" if rel.get("date") else ""
         return f"`{rel['version']}`{date}"
 
-    for p in parts:
-        if p.not_version_tag:
+    for p in filter(_has_row, parts):
+        if p.not_version_tag and p.kind != "go-module":
             date = p.image_date or p.pinned_date
             pinned = f"not a version tag ({'image date ' + date if date else 'image date unknown'})"
             same = "—"
@@ -1365,17 +1534,28 @@ def render_markdown(parts: list[Part], today: datetime.date) -> str:
         lines.append(
             f"| {_md_escape(p.name)} | `{_md_escape(p.source)}` | {pinned} | {same} | {newest} | {fixes} |"
         )
+    quiet, unread = _go_modules_without_row(parts)
+    if quiet or unread:
+        lines += ["", "Direct Go modules without a row above (the advisories that each project publishes on GitHub):", ""]
+        if quiet:
+            lines.append(f"- no advisory for the pinned version: {', '.join(quiet)}")
+        for reason in dict.fromkeys(unread.values()):
+            lines.append(f"- not read: {', '.join(m for m, r in unread.items() if r == reason)} ({reason})")
     return "\n".join(lines) + "\n"
 
 
 def render_json(parts: list[Part], today: datetime.date, generated_at: str | None = None) -> dict:
-    return {
+    data = {
         "schema": SCHEMA,
         "generated_at": generated_at or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "today": today.isoformat(),
         "day_zero": "the day upstream publishes a release that contains the fix",
-        "parts": [p.to_json() for p in parts],
+        "parts": [p.to_json() for p in parts if _has_row(p)],
     }
+    if any(p.kind == "go-module" for p in parts):
+        quiet, unread = _go_modules_without_row(parts)
+        data["go_modules"] = {"no_advisory": quiet, "not_read": unread}
+    return data
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1393,7 +1573,9 @@ def main(argv: list[str] | None = None) -> int:
     Path(args.json).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     Path(args.markdown).write_text(md)
     fixes = sum(len(p.advisories) for p in parts)
-    print(f"{len(parts)} parts, {fixes} advisories; wrote {args.json} and {args.markdown}")
+    quiet, unread = _go_modules_without_row(parts)
+    print(f"{len(data['parts'])} parts, {fixes} advisories, {len(quiet)} Go modules without one, {len(unread)} not read; "
+          f"wrote {args.json} and {args.markdown}")
     return 0
 
 

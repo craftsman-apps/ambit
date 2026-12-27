@@ -404,7 +404,7 @@ evidence:
     maxRows: 5000000  # an export with more rows is refused (413): split the period
     maxDays: 366      # the longest period of one export
   clickhouse:
-    image: clickhouse/clickhouse-server:26.3.83.10@sha256:14fd78f6c843ad07e4c889829590e0ce4f9f9cf29ddb92d74452d5d2450e0e91
+    image: clickhouse/clickhouse-server:26.3.84.3@sha256:cc22f0708c1dd15ba2f43bcda44d4fd5de40ad2d3fa1a2237d387eb31307ed8c
     # One call takes about 256 bytes on disk for `retention` (measured: docs/performance.md). 10Gi fits one year only up to about
     # 75,000 calls a day with 1.5x headroom (1,000,000 calls a day needs about 130Gi). Sizing table: docs/install.md, "ClickHouse disk size";
     # `ambit check` (H9) warns when the volume will fill before the retention ends.
@@ -643,9 +643,9 @@ connections:
 # Passed to the ToolHive operator subchart (installed when mcp.enabled). Its CRDs are in deploy/crds.
 toolhive-operator:
   operator:
-    image: ghcr.io/stacklok/toolhive/operator:v0.81.0@sha256:3e27d8c87aff9e0cbea34a5cf32ed5013722892289ff4e1b2d764b33ae201a4e
-    toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.81.0@sha256:16fcae330cd239261e5edfc9072079cb14967b0534f1df46df646cd5d8ccb688
-    vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.81.0@sha256:a9474721624185a9a72bd30338ac823978400e2bdce152440d037553166c123d
+    image: ghcr.io/stacklok/toolhive/operator:v0.82.0@sha256:92a50e1feeda4570e23ccac18d31230e0cf3e333e2db708368a5535c3e271f71
+    toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.82.0@sha256:9fee6b9f9cb50f7fd58d741f9b6963bcb094647db32fa91bcdcda504bc25a50a
+    vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.82.0@sha256:20e22df42dd744307dd1e0deef3aad0daff1c871635ff4defbcc38f0981d937d
     env:
       # Helm replaces a list as a whole: a values file that sets operator.env must repeat these two entries or they are lost without notice.
       - { name: TOOLHIVE_SKIP_UPDATE_CHECK, value: "true" }      # Ambit pins ToolHive, so the update check gives no value.
@@ -658,7 +658,7 @@ toolhive-operator:
       # Must be the namespace Ambit is installed in; the chart refuses to render otherwise.
       allowedNamespaces: [ambit-system]
   registryAPI:
-    image: ghcr.io/stacklok/thv-registry-api:v1.9.0@sha256:3586e14cd5c0172ce17d476a79fc721e747d11b240bdad4a76e146fdce66169c
+    image: ghcr.io/stacklok/thv-registry-api:v1.10.0@sha256:ce35f943e056f207a6662ed7d7f39f3e77ca1d522021938bfb64cb4423958411
 
 # Passed to the agentgateway subchart. Set agentgateway.image.registry for a private registry.
 agentgateway:

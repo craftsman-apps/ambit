@@ -83,7 +83,7 @@ func (g *GitOps) ProposeUpdate(ctx context.Context, kind, plural, name, by strin
 		if err != nil {
 			return PullRequest{}, err
 		}
-		pr, err := g.propose(ctx, "update", kind, plural, name, by, manifest, &Basis{Content: raw, Found: found})
+		pr, err := g.propose(ctx, "update", kind, plural, name, by, "", manifest, &Basis{Content: raw, Found: found})
 		if !errors.Is(err, ErrBaseMoved) {
 			return pr, err
 		}

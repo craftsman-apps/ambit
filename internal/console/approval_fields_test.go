@@ -65,12 +65,12 @@ func TestApprovalRefusesASettingThatIsNotShown(t *testing.T) {
 	all := shownServerFields
 	t.Cleanup(func() { shownServerFields = all })
 	shownServerFields = slices.DeleteFunc(slices.Clone(all), func(n string) bool { return n == "args" })
-	r := do(t, f.h, "POST", "/api/server-requests/flags-abcde/approve", f.cookies["admin"], map[string]any{})
+	r := do(t, f.h, "POST", "/api/server-requests/flags-abcde/approve", f.cookies["admin"], map[string]any{"uid": "flags-abcde-uid"})
 	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "args") {
 		t.Fatalf("a setting that is not shown: %d %s", r.Code, r.Body)
 	}
 	shownServerFields = all
-	if r := do(t, f.h, "POST", "/api/server-requests/flags-abcde/approve", f.cookies["admin"], map[string]any{}); r.Code != http.StatusOK {
+	if r := do(t, f.h, "POST", "/api/server-requests/flags-abcde/approve", f.cookies["admin"], map[string]any{"uid": "flags-abcde-uid"}); r.Code != http.StatusOK {
 		t.Fatalf("with every setting shown: %d %s", r.Code, r.Body)
 	}
 }

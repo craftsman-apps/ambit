@@ -1,1 +1,0 @@
-- Docs: the limits and steps from the 0.10.0 security advisories now appear in the budgets, console, request-an-app, upgrading, alerts and install pages.

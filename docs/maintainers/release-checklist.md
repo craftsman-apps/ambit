@@ -6,7 +6,8 @@ result here (spec of the CLI, section 9.3).
 
 1. Build the candidate: `goreleaser release --snapshot --clean`, or download the archives of the release candidate.
 2. macOS (Docker Desktop or OrbStack), with no cluster named `ambit-rc`:
-   - `ambit local up --name ambit-rc --port 18080 --https-port 18443 --no-key --chart-dir charts` (a snapshot) or without `--chart-dir` (a tagged candidate): seven `✓` lines and the summary.
+   - `ambit local up --name ambit-rc --port 18080 --https-port 18443 --no-key --chart-dir charts` (a snapshot) or without `--chart-dir` (a tagged candidate): nine `✓` lines and the summary.
+   - The summary prints the password only to a terminal. When the output is piped or captured, it says `Password: not shown`: run `ambit local password --name ambit-rc`, or in a script `test/adminpw.sh ambit-system kind-ambit-rc`.
    - Open the console address from the summary, sign in, find the test call in Audit.
    - `ambit local down --name ambit-rc --yes`: `✓ Deleted kind cluster ambit-rc`.
    - For a tagged candidate, also `brew install craftsman-apps/tap/ambit` and `ambit version` (the formula installs and the binary runs without a warning), then `brew uninstall ambit`.
@@ -16,6 +17,7 @@ result here (spec of the CLI, section 9.3).
 | Date | Version | System | Docker | Result |
 |---|---|---|---|---|
 | 2026-11-24 | 0.5.0 candidate (dev build of 9087b0a, `--chart-dir`) | macOS 27.0, arm64 | Docker 29.6.1 | Pass: `local up` seven `✓` steps and the summary in 114 s, sign-in and the test call in Audit, `local down` deleted the cluster. Homebrew not checked (no `brew install` in this run). Windows: not run, no Windows machine. |
+| 2026-12-25 | 0.11.0 candidate (dev build of c7529c15, `--chart-dir`, with the branch image through `--dev-load-archive` and `--dev-values`) | macOS 27.0, arm64 | Docker 29.6.1 | Pass: `local up` nine `✓` lines and the summary in 115 s, sign-in and the test call in Audit (API), `local down` deleted the cluster. Homebrew not checked (no `brew install` in this run). Windows: not run, no Windows machine. |
 
 ## Release order
 
@@ -62,7 +64,7 @@ kind is decided by the tag number, so the number is a release decision.
    In `docs/install.md`, the section "Verify a download" has the version in its commands too (`0.8.2`, `v0.8.2`): replace every one.
    The homepage shows the date of that heading as the release date: use the day you push the tag, and correct the
    heading if the tag is pushed later. Also check the experimental features that the homepage names
-   (`site/src/components/home/HomeSections.tsx`, Security and the FAQ: "Experimental in 0.10.x").
+   (`site/src/components/home/HomeSections.tsx`, Security and the FAQ: "Experimental in 0.11.x").
    The site Releases section (one page per version) is generated from `CHANGELOG.md` (without "Unreleased") and appears at the next `v*` or `site-*` tag.
    The release post is a Blog post in `site/blog/` with the date, the tag `release`, `release_version` and `description` in its front matter, and an image under `site/static/img/blog/`; the release page `/releases/v<version>` keeps the changelog and links to that post instead of repeating it.
    Add the release summary to `site/release-summaries.json`: the Objective (1 or 2 sentences), 3 to 6 rows of "Better than <previous release>" (before and now, compared with the previous published release; leave the table out for the first release; facts and numbers only from CHANGELOG.md, the release notes, the Proven report or the upstream version lists), 3 to 5 selected fixes where the release has them (fewer for a small security patch or the first release; link the published advisory for each security fix), and at most 3 "Before you upgrade" bullets when the release has breaking changes or upgrade steps. Use plain words without internal details a reader cannot use. The release page shows the summary at the top (at most 300 visible words) and folds the changelog below; the Releases list shows the Objective line only.
@@ -74,7 +76,7 @@ kind is decided by the tag number, so the number is a release decision.
 
    ```sh
    gh workflow run release-proof.yml -f ref=<the full commit ID of the release commit>
-   gh run watch   # choose the run; it takes about 3.5 hours
+   gh run watch   # choose the run; it takes about 75 minutes
    ```
 
    `previous` is the highest stable `v*` tag that is not on the release commit (`-f previous=v0.8.3` names another one; on a
@@ -84,16 +86,26 @@ kind is decided by the tag number, so the number is a release decision.
    is the one the release commit contains.
    The run installs the previous release from its published charts and image and measures it with `test/bench.sh`, then runs
    `ambit upgrade` to the commit on the same cluster (the upgrade a customer makes) and measures it with `test/bench.sh` and the
-   same settings, both after the same settle step; then it runs the Pod Security check, `test/contracts.sh`, the breaking-point and
-   restart suites, and (on a second, fresh cluster) the rollback to the previous release. `-f measure_only=true` runs only the
-   measure job, under the name "release-proof measure-only <commit>", which the release workflow never accepts. In parallel it calls `ci.yml` on the commit for the attack tests
+   same settings, both after the same settle step; then it runs the Pod Security check, `test/contracts.sh` and the
+   breaking-point suite (job `measure`). At the same time the job `restarts` upgrades its own cluster the same way and runs the
+   restart suite, and the job `rollback` runs the rollback to the previous release. After it has uploaded the rollback result,
+   the job `rollback` also runs the breaking-point suite for the candidate and for the previous release on the same machine,
+   for information only: a load limit that cannot be measured never fails the run (a runner that is lost during this part
+   does, and then "Re-run failed jobs" is needed). It is not comparable with `stress.json`, because it starts from fresh
+   clusters. Each of the three jobs uploads its results and then fails when a suite of it failed. Find the cause of a
+   failed suite before you use "Re-run failed jobs"; without a finding, re-run only for a problem of the GitHub machine.
+   When GitHub gave no macOS machine for the first try of the attack tests, "Re-run failed jobs" is needed, also when the
+   second try passed.
+   `-f measure_only=true` runs only these three jobs, under the name "release-proof measure-only <commit>", which the release workflow never accepts. In parallel it calls `ci.yml` on the commit for the attack tests
    (skipped, with a notice, while their files are not in the commit); its `attack-join` job writes and uploads the attack
    report even after failed or incomplete jobs and fails on any failed check or on any `not_run` check without the owner's
    written reason in the `attack_not_run_approved` input (empty by default: no approval). The run fails when any suite fails. Read the
    job summary and download the artifact `ambit-proven-<commit>`: `summary.json` (pass or fail per suite; the medians of both
    versions; the label "measured on a GitHub-hosted runner"), `runner.json` (runner label, image, CPU, memory, kind and
-   Kubernetes versions, start and end time), `bench/previous` and `bench/candidate` (`runs.tsv` with the sender lag and node CPU of each run, `node-cpu.log`, `summary.md`) and `suites/`
-   (`stress.json`, `restarts.json`, `rollback.json`, `pod-security.json`; with the attack tests also `attack-results.json`).
+   Kubernetes versions, start and end time of the machine of the benches; `runner-restarts.json` and `runner-rollback.json` for
+   the two other jobs), `bench/previous` and `bench/candidate` (`runs.tsv` with the sender lag and node CPU of each run, `node-cpu.log`, `summary.md`) and `suites/`
+   (`stress.json`, `restarts.json`, `rollback.json`, `pod-security.json`; `stress-compare.json` and `stress-previous.json`,
+   the two load limits for information; with the attack tests also `attack-results.json`).
    The artifact is kept 90 days. Do not push the tag when the run failed: fix the cause, and run it again on the new commit.
    The first job of a full run, `plan`, runs the preset gate (`go run ./cmd/presetcheck gate`, the same check as `release-build.yml`) on the
    commit, before any cluster starts; a measure-only run skips it. Before any tag, release candidate tags (`v0.9.0-rc.1`) included, confirm that the
@@ -175,7 +187,7 @@ kind is decided by the tag number, so the number is a release decision.
    has no `ambit-proven-*` file) runs after `supply-chain-check` and before `publish-release` (package AP10). It joins the results of
    every check of the release into one file, `ambit-proven-<version>.json`, with `hack/proven-report.py`, and uploads it
    to the **draft** release together with the raw results (`ambit-proven-<version>-scan-summary.json`, `-proof-summary.json`,
-   `-runner.json`, `-stress.json`, `-restarts.json`, `-rollback.json`, `-pod-security.json`, `-attack-results.json`,
+   `-runner.json`, `-runner-restarts.json`, `-runner-rollback.json`, `-stress.json`, `-restarts.json`, `-rollback.json`, `-pod-security.json`, `-attack-results.json`,
    `-versions.json`, `-scorecard.json`, `-best-practices.json`, `-codeql-alerts.json`). Its inputs: the `release-proof` and
    `scan-results` artifacts of this run, `hack/versions.py`, the Scorecard score (api.scorecard.dev), the Best Practices answer
    (bestpractices.dev, looked up by the repository address), the open CodeQL alerts and the files of the draft. Immutable releases

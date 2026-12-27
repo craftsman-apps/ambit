@@ -12,6 +12,7 @@ import datetime
 import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -400,6 +401,180 @@ class OutputTests(unittest.TestCase):
         self.assertIn(adv["severity"], ("critical", "high", "medium", "low", "unknown"))
         self.assertTrue(data["parts"][1]["not_version_tag"])
         self.assertEqual(data["parts"][1]["source"], "charts/ambit/values.yaml:588")
+
+
+def made_up(ghsa: str, package: str, vulnerable: str, patched: str, ecosystem: str = "go") -> dict:
+    """A made-up advisory in the shape of `repos/{owner}/{repo}/security-advisories`."""
+    return {
+        "ghsa_id": ghsa, "state": "published", "severity": "high", "published_at": "2026-12-01T00:00:00Z",
+        "summary": "made up for the test", "html_url": f"https://example.test/{ghsa}",
+        "vulnerabilities": [{"package": {"ecosystem": ecosystem, "name": package},
+                             "vulnerable_version_range": vulnerable, "patched_versions": patched}],
+    }
+
+
+def made_up_release(tag: str) -> dict:
+    return {"tag_name": tag, "published_at": "2026-12-10T00:00:00Z", "html_url": f"https://example.test/{tag}"}
+
+
+class ModuleSources(FixtureSources):
+    """A project without a saved answer here cannot be read, as when `gh api` fails."""
+
+    def github_advisories(self, repo):
+        self.asked = getattr(self, "asked", []) + [repo]
+        if repo not in self._advisories:
+            raise RuntimeError(f"gh api repos/{repo}/security-advisories failed: HTTP 404")
+        return self._advisories[repo]
+
+
+def module_report(requires: list[str], sources: v.Sources):
+    """build_report on a repository that holds only a go.mod with these direct requirements."""
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "charts/ambit").mkdir(parents=True)
+        (root / "charts/ambit/values.yaml").write_text("")
+        (root / "charts/ambit/Chart.yaml").write_text("appVersion: 0.0.1\n")
+        (root / "go.mod").write_text(
+            "module example.test/m\n\nrequire (\n" + "".join(f"\t{r}\n" for r in requires) + ")\n\n"
+            "require (\n\tgithub.com/example/indirect v1.0.0 // indirect\n)\n")
+        parts = v.build_report(root, sources, TODAY)
+    return v.render_json(parts, TODAY, generated_at="2026-12-16T00:00:00Z"), v.render_markdown(parts, TODAY)
+
+
+def by_module(data: dict) -> dict:
+    return {p["name"]: p for p in data["parts"] if p["kind"] == "go-module"}
+
+
+class GoModuleAdvisoryTests(unittest.TestCase):
+    def test_advisory_that_applies_behind_a_vanity_path(self):
+        sources = ModuleSources(
+            advisories={"grpc/grpc-go": [made_up("GHSA-test-appl", "google.golang.org/grpc", "< 1.3.0", "1.3.0")]},
+            releases={"grpc/grpc-go": [made_up_release("v1.3.0"), made_up_release("v1.2.0")]},
+        )
+        data, md = module_report(["google.golang.org/grpc v1.2.0"], sources)
+        part = by_module(data)["google.golang.org/grpc"]
+        self.assertEqual((part["pinned"], part["source"], part["upstream"]["github"]), ("v1.2.0", "go.mod:4", "grpc/grpc-go"))
+        adv = part["advisories"][0]
+        self.assertEqual((adv["id"], adv["fixed_version"], adv["fixed_release"], adv["day0"]),
+                         ("GHSA-test-appl", "1.3.0", "v1.3.0", "2026-12-10"))
+        self.assertIn("GHSA-test-appl", md)
+
+    def test_advisory_fixed_in_our_pin_asks_for_no_releases(self):
+        # No saved releases: asking for them would fail the test, so a module without a finding costs one call.
+        sources = ModuleSources(advisories={"example/lib": [made_up("GHSA-test-fixd", "github.com/example/lib", "< 1.3.0", "1.3.0")]})
+        data, md = module_report(["github.com/example/lib v1.3.0"], sources)
+        self.assertEqual(by_module(data), {})
+        self.assertEqual(data["go_modules"], {"no_advisory": ["github.com/example/lib"], "not_read": {}})
+        self.assertNotIn("GHSA-test-fixd", md)
+        self.assertIn("no advisory for the pinned version: github.com/example/lib", md)
+        self.assertEqual(sources.asked, ["example/lib"])
+
+    def test_unreadable_project_is_not_read_never_no_advisory(self):
+        data, md = module_report(["github.com/example/gone v1.0.0", "example.test/elsewhere v1.0.0", "golang.org/x/net v0.1.0",
+                                  "k8s.io/apimachinery v0.1.0"], ModuleSources())
+        self.assertEqual(data["go_modules"]["no_advisory"], [])
+        self.assertEqual(sorted(data["go_modules"]["not_read"]),
+                         ["example.test/elsewhere", "github.com/example/gone", "golang.org/x/net", "k8s.io/apimachinery"])
+        self.assertIn("could not be read", data["go_modules"]["not_read"]["github.com/example/gone"])
+        self.assertIn("not read: github.com/example/gone (", md)
+        self.assertNotIn("no advisory for the pinned version", md)
+
+    def test_vanity_paths(self):
+        for module, repo in {
+            "github.com/go-jose/go-jose/v4": "go-jose/go-jose",
+            "google.golang.org/protobuf": "protocolbuffers/protobuf-go",
+            "helm.sh/helm/v4": "helm/helm",
+            "go.opentelemetry.io/proto/otlp": "open-telemetry/opentelemetry-proto-go",
+            "k8s.io/klog/v2": "kubernetes/klog",
+            "sigs.k8s.io/controller-runtime": "kubernetes-sigs/controller-runtime",
+        }.items():
+            self.assertEqual(v.go_module_repo(module), repo, module)
+
+    def test_every_direct_module_of_the_live_go_mod_has_a_known_home(self):
+        # A new module behind a vanity path must be added to the table, or be named here as not on GitHub.
+        unknown = [m for m, _, _ in v.parse_go_requires((ROOT / "go.mod").read_text())
+                   if not v.go_module_repo(m) and not v.go_module_not_read(m)]
+        self.assertEqual(unknown, [])
+
+    def test_only_advisories_that_name_this_module_count(self):
+        project = [
+            made_up("GHSA-test-oldm", "helm.sh/helm/v3", "<= 9.0.0", "9.0.1"),  # another major version
+            made_up("GHSA-test-npmp", "helm", "<= 9.0.0", "9.0.1", ecosystem="npm"),
+            made_up("GHSA-test-othr", "github.com/example/other", "<= 9.0.0", "9.0.1"),
+            made_up("GHSA-test-shrt", "helm", "< 4.1.0", "4.1.0"),  # the short name that projects often write
+            made_up("GHSA-test-pkgp", "helm.sh/helm/v4/pkg/x", "< 4.1.0", "4.1.0"),
+            made_up("GHSA-test-ghpt", "github.com/helm/helm", "< 4.1.0", "4.1.0"),
+        ]
+        sources = ModuleSources(advisories={"helm/helm": project}, releases={"helm/helm": [made_up_release("v4.1.0")]})
+        data, _ = module_report(["helm.sh/helm/v4 v4.0.0"], sources)
+        self.assertEqual([a["id"] for a in by_module(data)["helm.sh/helm/v4"]["advisories"]],
+                         ["GHSA-test-ghpt", "GHSA-test-pkgp", "GHSA-test-shrt"])
+
+    def test_free_text_package_fields_still_count(self):
+        # Projects type these fields by hand: an address as the name, their own name as the ecosystem.
+        project = [
+            made_up("GHSA-test-addr", "https://pkg.go.dev/github.com/example/lib/v2", "< 2.1.0", "2.1.0"),
+            made_up("GHSA-test-ecos", "lib/sub", "< 2.1.0", "2.1.0", ecosystem="example"),
+        ]
+        sources = ModuleSources(advisories={"example/lib": project}, releases={"example/lib": [made_up_release("v2.1.0")]})
+        data, _ = module_report(["github.com/example/lib/v2 v2.0.0"], sources)
+        self.assertEqual([a["id"] for a in by_module(data)["github.com/example/lib/v2"]["advisories"]],
+                         ["GHSA-test-addr", "GHSA-test-ecos"])
+
+    def test_nested_module_is_not_compared_with_the_root_project_version(self):
+        # github.com/example/dex/api has its own version numbers; an advisory of the server says nothing about them.
+        sources = ModuleSources(advisories={"example/dex": [
+            made_up("GHSA-test-root", "github.com/example/dex", "<= 2.34.0", "2.35.0"),
+            made_up("GHSA-test-shrt", "dex", "<= 2.34.0", "2.35.0"),
+        ]})
+        data, _ = module_report(["github.com/example/dex/api/v2 v2.4.0"], sources)
+        self.assertEqual(data["go_modules"]["no_advisory"], ["github.com/example/dex/api/v2"])
+
+    def test_pin_that_is_not_a_version_is_shown_to_a_person(self):
+        sources = ModuleSources(advisories={"example/lib": [made_up("GHSA-test-pseu", "github.com/example/lib", "< 1.0.0", "1.0.0")]},
+                                releases={"example/lib": []})
+        data, md = module_report(["github.com/example/lib v0.0.0-20260101000000-abcdefabcdef"], sources)
+        adv = by_module(data)["github.com/example/lib"]["advisories"][0]
+        self.assertIn("please look", adv["please_look"])
+        self.assertIn("please look", md)
+
+    def test_fixed_version_without_a_release_is_not_shown_as_waiting(self):
+        sources = ModuleSources(advisories={"example/lib": [made_up("GHSA-test-norl", "github.com/example/lib", "< 1.3.0", "1.3.0")]},
+                                releases={"example/lib": []})
+        data, md = module_report(["github.com/example/lib v1.2.0"], sources)
+        self.assertIn("1.3.0", by_module(data)["github.com/example/lib"]["advisories"][0]["please_look"])
+        self.assertIn("please look", md)
+        self.assertNotIn("waiting on upstream", md)
+
+
+class FixedVersionTextTests(unittest.TestCase):
+    # The range text of this form cannot be parsed, so only the fixed version decides.
+    RANGE = "Experimental Channel: HTTPRoute v1.4.0+, Gateway v1.7.0+"
+
+    def match(self, patched: str, pin: str, vulnerable: str | None = None):
+        raw = made_up("GHSA-test-plus", "", vulnerable or self.RANGE, patched, ecosystem="")
+        return v.advisory_from_github(raw, v.parse_version(pin), "gateway-api")
+
+    def test_plus_means_this_version_or_later(self):
+        self.assertIsNone(self.match("v1.7.1+", "1.7.1"))
+        self.assertIsNone(self.match("v1.7.1+", "1.8.0"))
+        adv = self.match("v1.7.1+", "1.7.0")
+        self.assertEqual(adv["fixed_version"], "1.7.1")
+        self.assertNotIn("please_look", adv)
+
+    def test_versions_separated_by_spaces(self):
+        self.assertIsNone(self.match("1.84.0 1.83.2 1.82.2", "1.82.2", vulnerable="<=1.83.1"))
+        self.assertEqual(self.match("1.84.0 1.83.2 1.82.2", "1.82.1", vulnerable="<=1.83.1")["fixed_version"], "1.82.2")
+
+    def test_unclear_text_is_never_fixed(self):
+        for patched in ("v1.7.x", ">1.7.1", "1.7.1 experimental only", "1.6.0, see the notes"):
+            adv = self.match(patched, "1.7.1")
+            self.assertIsNotNone(adv, patched)
+            self.assertIsNone(adv["fixed_version"], patched)
+            self.assertIn(patched, adv["please_look"], patched)
+
+    def test_no_fixed_version_stays_waiting(self):
+        self.assertNotIn("please_look", self.match("", "1.7.1"))
 
 
 class LiveRepositoryTests(unittest.TestCase):

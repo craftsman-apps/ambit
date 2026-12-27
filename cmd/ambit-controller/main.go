@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/fields"
 	"os"
@@ -85,7 +86,9 @@ func main() {
 		Scheme: scheme,
 		Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{ns: {}},
 			// RBAC names ambit-router's Deployment only, so its list and watch must name it too.
-			ByObject: map[client.Object]cache.ByObject{&appsv1.Deployment{}: {Field: fields.OneTermEqualSelector("metadata.name", deploymentOrNone(*routerDep))}}},
+			ByObject: map[client.Object]cache.ByObject{&appsv1.Deployment{}: {Field: fields.OneTermEqualSelector("metadata.name", deploymentOrNone(*routerDep))},
+				// The pods of the MCP servers and their proxies, without their specs (proxyrepair.go).
+				&corev1.Pod{}: controller.PodCache()}},
 		Metrics:                 metricsserver.Options{BindAddress: ":8080"},
 		HealthProbeBindAddress:  ":8081",
 		LeaderElection:          true,
@@ -123,6 +126,7 @@ func main() {
 		listTools = controller.WithConsoleTools(controller.ListTools, controller.ConsoleTools{URL: *consoleTools})
 	}
 	if err := (&controller.Reconciler{Client: mgr.GetClient(), Live: mgr.GetAPIReader(), OwnSecrets: v1.ParseOwnSecrets(os.Getenv("AMBIT_OWN_SECRETS")), ListTools: listTools, Namespace: ns, Route: controller.RouteRef{Name: *route},
+		Events:    mgr.GetEventRecorderFor("ambit-controller"),
 		RateLimit: controller.RateLimit{Service: *rlService, Port: *rlPort, FailureMode: *rlFailure}, ToolsRefresh: *toolsRefresh, ArgumentLimits: *argLimits,
 		Classifier: controller.Classifier{Deployment: *routerDep, Replicas: int32(*routerReplicas)}, AccessMode: *accessMode,
 		Activation: activation, Snapshots: snapshots, AppRemovals: appRemovals, PublicGateway: *publicGateway,

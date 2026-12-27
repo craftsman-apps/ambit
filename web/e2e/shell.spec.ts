@@ -36,6 +36,7 @@ async function mock(page: Page, role: "admin" | "viewer" = "admin", version = "0
     "/api/access-rules/eng": { ...rule, effective: [{ model: "gpt", modelName: "gpt-x", cel: "jwt.groups.exists(g, g == 'eng')" }], effectiveServers: [] },
     "/api/server-requests": [waiting],
     "/api/me/access": { groups: ["eng"], models: ["gpt"], servers: [] },
+    "/api/me/budget": { budgets: [], countsMissing: false },
     "/api/agents": { agents: [], settings: { enabled: true, maxTotal: 50, maxPerPerson: 10, keyMaxDays: 90 } },
     "/api/admin/keys": { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys: [] },
     "/api/admin/service-accounts": { settings: { enabled: true, maxDays: 90 }, accounts: [], urls: { llm: "http://llm.example.com", mcp: "http://mcp.example.com/mcp" } },

@@ -15,11 +15,13 @@ import (
 // recordingRepo is a Git host that remembers what the console proposed.
 type recordingRepo struct {
 	files    []FileChange
+	bodies   []string
 	existing map[string]string // files that the repository has, by path (ReadFile)
 }
 
-func (r *recordingRepo) OpenPullRequest(_ context.Context, branch, title, _ string, f FileChange) (PullRequest, error) {
+func (r *recordingRepo) OpenPullRequest(_ context.Context, branch, title, body string, f FileChange) (PullRequest, error) {
 	r.files = append(r.files, f)
+	r.bodies = append(r.bodies, body)
 	return PullRequest{Number: len(r.files), URL: "https://github.com/acme/config/pull/" + itoa(len(r.files)), Title: title, Branch: branch}, nil
 }
 func (r *recordingRepo) OpenPullRequests(context.Context) ([]PullRequest, error) { return nil, nil }
@@ -120,7 +122,7 @@ func TestGitOpsApprovalOpensAPullRequestInsteadOfCreatingTheServer(t *testing.T)
 	h, c, a, repo := gitopsFixture(t)
 	r := do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest})
 	req := decodeAs[RequestView](t, r.Body.String())
-	r = do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{Comment: "ok"})
+	r = do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: req.UID, Comment: "ok"})
 	if r.Code != http.StatusAccepted {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
@@ -130,8 +132,12 @@ func TestGitOpsApprovalOpensAPullRequestInsteadOfCreatingTheServer(t *testing.T)
 	}
 	f := repo.files[0]
 	if f.Path != "ambit/servers/everything.yaml" || !strings.Contains(string(f.Content), echoDigest) ||
-		!strings.Contains(string(f.Content), "ambitproject.dev/approved-by: user11@example.com") {
+		!strings.Contains(string(f.Content), "ambitproject.dev/approved-by: user11@example.com") ||
+		!strings.Contains(string(f.Content), "ambitproject.dev/server-request-uid: "+req.UID) {
 		t.Fatalf("file %s:\n%s", f.Path, f.Content)
+	}
+	if len(repo.bodies) != 1 || !strings.Contains(repo.bodies[0], "Request UID: "+req.UID) {
+		t.Fatalf("pull request body does not carry the request UID: %v", repo.bodies)
 	}
 	var q v1.ServerRequest
 	c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: req.Name}, &q)
@@ -207,5 +213,16 @@ func TestGitOpsAddWithAWrongTemporaryFolderIsRefused(t *testing.T) {
 	}
 	if len(repo.files) != 0 {
 		t.Fatalf("a pull request was opened: %+v", repo.files)
+	}
+}
+
+// The request UID is the console's own line above the YAML block. A line inside the block is part of the manifest.
+func TestRequestUIDIsReadOnlyAboveTheYAMLBlock(t *testing.T) {
+	const block = "```yaml\nspec:\n  displayName: |\nRequest UID: from-the-manifest\n```\n"
+	if got := requestUIDFromBody("Requested by user11@example.com in the Ambit console.\n\n" + block); got != "" {
+		t.Errorf("read %q from the YAML block", got)
+	}
+	if got := requestUIDFromBody("Requested by user11@example.com in the Ambit console.\r\nRequest UID: uid-1\r\n\r\n" + block); got != "uid-1" {
+		t.Errorf("read %q, want uid-1", got)
 	}
 }

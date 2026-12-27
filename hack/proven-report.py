@@ -24,7 +24,8 @@ Fields of the report (schema "ambit.proven-report/v1"):
                                       Two checks follow the owner's launch fallbacks: Trivy fails only for a hit without a statement
                                       in an image that Ambit builds (hits only in upstream images warn, with the count), and SLSA
                                       warns, and names the file kinds that have Build L3, when it is verified for some kinds only.
-  measuredOn                          the machine of the release run (label, runner, cpu, memory, os image, kind,
+  measuredOn                          the machine of the speed numbers of the release run (the load, restart and rollback results name
+                                      their own processor in their summary): label, runner, cpu, memory, os image, kind,
                                       kubernetes, run link), or null when runner.json is missing
   checks[]                            one entry per check:
       id, group                       stable id (also the page anchor); group is secure, measured, reliable or current
@@ -575,6 +576,15 @@ def bench_checks(proof_dir, summary, raw):
     return out, {"previous": previous, "rows": comp, "notComparable": sorted(not_comparable.values(), key=lambda e: (e["baseline"], e["rate"])), "rule": rule}
 
 
+def on_processor(doc):
+    """The release run measures its results on several runners: each result says which processor it was measured on."""
+    machine = doc.get("machine")
+    if not isinstance(machine, dict) or not machine.get("cpu_model"):
+        return ""
+    cores = f", {machine['cpu_cores']} vCPU" if machine.get("cpu_cores") else ""
+    return f" Processor of this result: {machine['cpu_model']}{cores}."
+
+
 def stress_check(proof_dir, summary, raw):
     title = "Breaking point"
     path = os.path.join(proof_dir, "suites", "stress.json") if proof_dir else None
@@ -590,7 +600,7 @@ def stress_check(proof_dir, summary, raw):
     first = next(iter(paths.values()), {})
     value = f"{first.get('lastPassedRate')} requests per second" if first.get("lastPassedRate") is not None else "see the table"
     return check("stress", "measured", title, "pass" if ok else "fail", value,
-                 "Load is raised in steps until errors exceed 1 % or the 99th percentile passes 1 second. The last step that passed is the value, with the pod that limited it.",
+                 "Load is raised in steps until errors exceed 1 % or the 99th percentile passes 1 second. The last step that passed is the value, with the pod that limited it." + on_processor(doc),
                  "" if ok else str(doc.get("reason") or "the stress suite failed"), {"paths": paths, "rule": doc.get("rule", {}).get("fail_if")},
                  raw=raw.add("stress.json", path))
 
@@ -665,7 +675,7 @@ def restarts_check(proof_dir, raw):
                        "killWindowSeconds": doc.get("kill_window_seconds"),
                        "killEndToleranceSeconds": doc.get("kill_end_tolerance_seconds"),
                        "storeAwayGapRecords": (doc.get("totals") or {}).get("store_away_gap_records")})
-    return check("restarts", "reliable", title, status, f"{len(stops)} stops under load", summary, reason, detail,
+    return check("restarts", "reliable", title, status, f"{len(stops)} stops under load", summary + on_processor(doc), reason, detail,
                  raw=raw.add("restarts.json", path))
 
 
@@ -719,7 +729,7 @@ def rollback_check(proof_dir, summary, raw):
     else:
         status = "pass"
     return check("rollback", "reliable", title, status, "Upgrade and rollback checked" if status == "pass" else ("Upgrade audit not measured" if status == "warn" else "A check failed"),
-                 "The previous release is installed, upgraded to this release with ambit upgrade, and rolled back; the same checks run before, after the upgrade and after the rollback. " + note,
+                 "The previous release is installed, upgraded to this release with ambit upgrade, and rolled back; the same checks run before, after the upgrade and after the rollback. " + note + on_processor(doc),
                  "" if ok and status == "pass" else (str(doc.get("reason") or note if not ok else note)), detail,
                  raw=raw.add("rollback.json", path))
 
@@ -890,6 +900,8 @@ def build(args, now=None):
             if c["status"] == "not_run" and c["group"] in ("measured", "reliable"):
                 c["reason"] = c["reason"] or summary_problem
     runner = runner_info(proof, raw)
+    for name in ("runner-restarts.json", "runner-rollback.json"):  # the runners of the restart and rollback results
+        raw.add(name, os.path.join(proof, name) if proof else None)
     apply_allowed(checks, read_allowed(getattr(args, "allow_not_run", None)))
     count = {s: sum(1 for c in checks if c["status"] == s) for s in ("pass", "warn", "fail", "not_run", "info")}
     blocking = blocking_of(checks)

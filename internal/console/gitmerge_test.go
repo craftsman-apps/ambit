@@ -238,7 +238,7 @@ func TestGitHubUpdateIsBuiltOnTheFileAtTheBaseCommit(t *testing.T) {
 	}
 	n := len(fake.branches)
 	manifest, _ := Manifest("Model", "gpt", nil, nil, after)
-	_, err := g.propose(t.Context(), "update", "Model", "models", "gpt", "user10@example.com", manifest, &Basis{Content: []byte("an older file"), Found: true})
+	_, err := g.propose(t.Context(), "update", "Model", "models", "gpt", "user10@example.com", "", manifest, &Basis{Content: []byte("an older file"), Found: true})
 	if !errors.Is(err, ErrBaseMoved) || len(fake.branches) != n {
 		t.Fatalf("err %v, branches %d -> %d", err, n, len(fake.branches))
 	}

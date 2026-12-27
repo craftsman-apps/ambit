@@ -44,8 +44,8 @@ On a wide screen (1280 px or wider) the quick look is a column beside the list; 
 `/models/<name>` has these sections, in this order:
 
 1. **Header:** display name, object name, status, and the actions **Test**, **Edit price** and **Change key** (admins). **⋯** holds **Delete…**.
-2. **Problem banner:** the reason when the model is Degraded. The list shows the same reason under the status.
-3. **Facts:** the name clients send, the provider and (admins) where the key comes from. The console never shows a key value.
+2. **Problem banner:** the reason when the model is Degraded, and when its `spec.baseURL` or `spec.additionalEndpoints[].baseURL` contains a user name or password. The list shows the reason of a Degraded model under the status; the notice about the address is only on this page.
+3. **Facts:** the name clients send, the provider, the base URL and the additional base URLs when it has them (admins), and (admins) where the key comes from. The console never shows a key value.
 4. **Who can use it:** each access rule that names the model, as a link. If none does, the page says the model is closed to everyone until a rule names it, and offers **New access rule**. A person who is not an admin sees only the rules that include them; with none, the page says the model is not open to them.
 5. **Price** and **Budgets that apply:** the price, and the budgets of the groups that can use the model (admins).
 6. **Test this model:** the **Send test call** button and a call to copy.
@@ -120,7 +120,7 @@ On **Access rules**, a click on a row opens the rule's panel: who it lets in, wh
 
 - **New rule** is `/access-rules/new`. Give the rule a name (any characters; the console shows the Kubernetes name it makes from it), choose who it lets in, and choose the models and MCP tools. **Create rule** saves it.
 - **Edit** is `/access-rules/<name>/edit`, where `<name>` is the object name. The form has the same fields as the new page, without the name.
-- **Cancel** and **Save changes** return to the list with the same filter, and the rule selected.
+- **Cancel** and **Save changes** return to the list with the same filter, and the rule selected. After a rule with a new server is saved, the list says that agents can use a server only when their own scope lists it.
 - **New rule with this model** (or **with this MCP server**), on a model or server that no rule names, opens the new page with that model or server already chosen: `/access-rules/new?model=<name>`.
 - The old address `/access-rules?edit=<name>` still works: it opens the edit page.
 

@@ -39,7 +39,7 @@ func TestApprovalRefusesAnEnvFromAmbitsOwnSecrets(t *testing.T) {
 		if err := c.Create(t.Context(), q); err != nil {
 			t.Fatal(err)
 		}
-		r := do(t, h, "POST", "/api/server-requests/"+q.Name+"/approve", user11, DecisionInput{})
+		r := do(t, h, "POST", "/api/server-requests/"+q.Name+"/approve", user11, DecisionInput{UID: string(q.UID)})
 		var srv v1.Server
 		exists := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: name}, &srv) == nil
 		if !tc.refused {
@@ -65,7 +65,7 @@ func TestApprovalRefusesAnEnvFromAmbitsOwnSecrets(t *testing.T) {
 	if err := c2.Create(t.Context(), q); err != nil {
 		t.Fatal(err)
 	}
-	if r := do(t, h2, "POST", "/api/server-requests/"+q.Name+"/approve", user(a2, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != 200 {
+	if r := do(t, h2, "POST", "/api/server-requests/"+q.Name+"/approve", user(a2, "user11@example.com", RoleApprover), DecisionInput{UID: string(q.UID)}); r.Code != 200 {
 		t.Errorf("a Secret that is not on the list: %d %s", r.Code, r.Body)
 	}
 }
@@ -78,7 +78,7 @@ func TestRefusedOwnSecretApprovalIsRecorded(t *testing.T) {
 	if err := c.Create(t.Context(), q); err != nil {
 		t.Fatal(err)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/"+q.Name+"/approve", user11, DecisionInput{}); r.Code != http.StatusBadRequest {
+	if r := do(t, h, "POST", "/api/server-requests/"+q.Name+"/approve", user11, DecisionInput{UID: string(q.UID)}); r.Code != http.StatusBadRequest {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	got := sink.last()
@@ -112,7 +112,7 @@ func TestApprovalRefusesTheSecretsOfModelsAndConnections(t *testing.T) {
 		if err := c.Create(ctx, q); err != nil {
 			t.Fatal(err)
 		}
-		r := do(t, h, "POST", "/api/server-requests/"+q.Name+"/approve", user11, DecisionInput{})
+		r := do(t, h, "POST", "/api/server-requests/"+q.Name+"/approve", user11, DecisionInput{UID: string(q.UID)})
 		if tc.refused {
 			if body := decodeAs[map[string]string](t, r.Body.String()); r.Code != http.StatusBadRequest || body["field"] != "env" || !strings.Contains(body["error"], tc.secret) {
 				t.Errorf("%s: approve %d %s, want a refusal for the field env", tc.secret, r.Code, r.Body)

@@ -224,6 +224,32 @@ test("Save on a rule that was deleted says so: the banner shows and Save goes of
   await expect(page.getByRole("button", { name: "Save changes" })).toBeDisabled();
 });
 
+test("saving a rule with a new server says that agents need the server in their own scope", async ({ page }) => {
+  await mocks(page, { saveBody: { name: "eng-time" } });
+  await page.goto("/access-rules/new");
+  const form = page.getByRole("form", { name: "New access rule" });
+  await form.getByLabel("Name", { exact: true }).fill("Time for agents");
+  await form.getByLabel("Everyone signed in").check();
+  await choose(page, /^time\b/).check();
+  await form.getByRole("button", { name: "Create rule" }).click();
+  await expect(page).toHaveURL("/access-rules?rule=eng-time");
+  await expect(page.getByTestId("agent-scope-note")).toHaveText("Agents can use a server only when their own scope lists it.");
+});
+
+test("saving a rule with a new server added to it says that agents need the server in their own scope; other saves do not", async ({ page }) => {
+  await mocks(page);
+  await page.goto("/access-rules/eng-time/edit");
+  await choose(page, /^github\b/).check();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/access-rules?rule=eng-time");
+  await expect(page.getByTestId("agent-scope-note")).toHaveText("Agents can use a server only when their own scope lists it.");
+  await page.goto("/access-rules/eng-models/edit");
+  await choose(page, "gpt").check();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL("/access-rules?rule=eng-models");
+  await expect(page.getByTestId("agent-scope-note")).toHaveCount(0);
+});
+
 test("changing the filter with a rule open keeps Esc closing the panel with one Back", async ({ page }) => {
   await mocks(page);
   await page.goto("/access-rules");

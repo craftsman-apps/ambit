@@ -6,9 +6,9 @@ description: How a hosted AI platform that cannot send a fixed key signs a perso
 
 # OAuth sign-in for hosted MCP clients
 
-> **Experimental in 0.10.x.** The values (`oauth.*`, `frontDoor.authHost`), the public endpoints on the sign-in host, the
+> **Experimental in 0.11.x.** The values (`oauth.*`, `frontDoor.authHost`), the public endpoints on the sign-in host, the
 > objects named here and the token claims may change in a later release, with an upgrade note. They never change silently inside
-> 0.10.x. Ambit claims **standards-based OAuth for MCP clients**. It does not claim support for a named platform: no
+> 0.11.x. Ambit claims **standards-based OAuth for MCP clients**. It does not claim support for a named platform: no
 > platform has been tested with a live account.
 
 Some hosted AI platforms cannot send a fixed API key. They ask the person to sign in, then call Ambit with a short-lived
@@ -446,8 +446,8 @@ a fraction of a second.
 **What it does.** One admin call replaces the key of **both** signing sets (`hydra.jwt.access-token` and `hydra.openid.id-token`) by a new key
 and ends **every OAuth connection of every platform**: each platform has to connect again, and each person sees the consent page again. This
 cannot be avoided in Hydra v26.2.0: a refreshed access token gets the key ID that its grant was first signed with, which no longer exists
-after a rotation. There is no scheduled rotation in 0.10.x (a key lives until you replace it). Private keys are kept by Hydra in PostgreSQL,
-encrypted with `oauth.hydra.systemSecret`; a hardware or cloud key service is not part of 0.10.x.
+after a rotation. There is no scheduled rotation in 0.11.x (a key lives until you replace it). Private keys are kept by Hydra in PostgreSQL,
+encrypted with `oauth.hydra.systemSecret`; a hardware or cloud key service is not part of 0.11.x.
 
 **Steps**, with `$CONSOLE` the console's address and `$COOKIES` the cookie jar of an admin who is signed in (as in [Agents](agents.md)):
 
@@ -767,7 +767,7 @@ second key that appears is noticed within that time). If two pods run when a dat
 create a key; both then report two keys, stay out of service, and the log says so: remove one key by hand. It never deletes a key; which key
 to keep is your decision (the pod's log says `key set ... holds 2 keys`).
 
-There is no scheduled key rotation in 0.10.x. After a rotation, refreshed tokens of existing connections carry the old key
+There is no scheduled key rotation in 0.11.x. After a rotation, refreshed tokens of existing connections carry the old key
 ID and are refused until the person connects again (a known defect of Hydra v26.2.0). A key
 rotation is therefore a reconnect of every OAuth connection: the emergency rotation of
 [If a signing key may be stolen](#if-a-signing-key-may-be-stolen) does it in one call, and the token hook refuses the refresh of every older grant.

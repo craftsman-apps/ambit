@@ -221,6 +221,13 @@
     },
     "status": 200
   },
+  "/api/me/budget": {
+    "body": {
+      "budgets": [],
+      "countsMissing": false
+    },
+    "status": 200
+  },
   "/api/models": {
     "body": [
       {
@@ -304,6 +311,7 @@
         "serverName": "billing",
         "state": "",
         "transport": "streamable-http",
+        "uid": "uid-1",
         "url": "https://private-billing.example/mcp"
       },
       {
@@ -343,6 +351,7 @@
         },
         "state": "PullRequestUnknown",
         "transport": "streamable-http",
+        "uid": "uid-1",
         "url": "https://tickets.example/mcp"
       }
     ],

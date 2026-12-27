@@ -3,6 +3,7 @@ import { ApiError, useConfig, useConnections, useMe, useModels, useMyAccess, use
 import { Card } from "@/components/ui/card";
 import { ChartCard, callRow, NeedsYou, OverviewCard, SetupList, type Step } from "@/components/overview";
 import { Shell } from "@/components/shell";
+import { YourBudget } from "@/components/your-budget";
 import { closedWording } from "@/lib/audit-mode";
 import { useAttentionState, usePersonalKeysStopping } from "@/lib/attention";
 import { cardStatus, lastDay, nameList, risen, setupDone, setupSteps, totalItems, type Area, type AttentionItem } from "@/lib/overview";
@@ -153,6 +154,7 @@ export function HomePage() {
             <p className="mt-2 text-small"><Link to="/connections" className="text-accent-text underline">My connections</Link> · <Link to="/keys" className="text-accent-text underline">My keys</Link></p>
           </Card>
         )}
+        {!admin && <YourBudget />}
       </section>
     </Shell>
   );

@@ -45,6 +45,11 @@ E2E_REPORTED=
 e2e_fail_line() { local c=${1%%[ :]*}; c=${c:-unknown}; E2E_REPORTED=1; echo "E2E-FAIL step=$E2E_STEP check=${c//[^A-Za-z0-9._\/-]/_}"; }
 on_exit() {
   local rc=$1
+  # A script that stops while an attack check is pending (a sign_in that failed, or any command under `set -e`) failed that check:
+  # without this record a passing retry of the step would leave no fail record of the first run.
+  if [[ -z "$FINISHED" && $rc -ne 0 && -z "$E2E_REPORTED" && -n "$AT_CHECK" ]]; then
+    (fail "$AT_CHECK the script stopped${SIGNIN_ERROR:+: $SIGNIN_ERROR}") || true; E2E_REPORTED=1
+  fi
   if [[ -z "$FINISHED" && $rc -eq 0 ]]; then echo "FAIL: the script stopped before its last check"; rc=1; fi
   # a command that failed under `set -e` (no fail() call) is a failure too: check=stopped
   if [[ -z "$FINISHED" && $rc -ne 0 && -z "$E2E_REPORTED" ]]; then e2e_fail_line stopped || true; fi
@@ -99,34 +104,41 @@ fail() {
   _at_record fail "$1" "${BASH_SOURCE[1]:-$0}" || true; exit 1
 }  # also stderr: stdout may be captured
 
-# hop METHOD URL [curl args]: one request with the shared cookie jar; sets CODE and LOC.
+# hop METHOD URL [curl args]: one request with the shared cookie jar; sets CODE (000: no answer), LOC and HOP (the request,
+# without the query: that is where codes and state values are).
 hop() {
   local m=$1 u=$2; shift 2
-  curl -s ${CURL_CA:+--cacert "$CURL_CA"} -X "$m" -o "$W/body" -D "$W/hdr" -b "$W/jar" -c "$W/jar" "$@" "$u"
+  HOP="$m ${u%%\?*}"; CODE=000; LOC=
+  curl -s ${CURL_CA:+--cacert "$CURL_CA"} -X "$m" -o "$W/body" -D "$W/hdr" -b "$W/jar" -c "$W/jar" "$@" "$u" || return
   CODE=$(awk 'NR==1{print $2}' "$W/hdr")
   LOC=$(awk 'tolower($1)=="location:"{print $2}' "$W/hdr" | tr -d '\r')
   if [[ -n "$LOC" && "$LOC" != http* ]]; then LOC="$(sed -E 's|^(https?://[^/]+).*|\1|' <<<"$u")$LOC"; fi
   cat "$W/hdr" >> "$W/all-headers"
 }
 # follow: keep following redirects until a non-redirect response.
-follow() { local n=0; while [[ "$CODE" =~ ^30 && $n -lt 15 ]]; do hop GET "$LOC"; n=$((n+1)); done; }
+follow() { local n=0; while [[ "$CODE" =~ ^30 && $n -lt 15 ]]; do hop GET "$LOC" || return; n=$((n+1)); done; }
 # form_action: the first <form action> on the last page, made absolute.
 form_action() {
   local a; a=$(grep -o 'action="[^"]*"' "$W/body" | sed -n '1p' | cut -d'"' -f2 | sed 's/&amp;/\&/g')
   [[ -z "$a" || "$a" == http* ]] && echo "$a" || echo "$BASE$a"
 }
-# sign_in CONNECTOR USER PASSWORD: Dex local form (login=) or Keycloak form (username=).
+# sign_in CONNECTOR USER PASSWORD: Dex local form (login=) or Keycloak form (username=). It returns 1 and says which request
+# failed when one gets no answer or does not end in a 2xx status, or when there is no form; CODE and $W/body are then that answer,
+# for a test that expects a refusal (`sign_in ... || true`). Without `||` the script stops there.
+SIGNIN_ERROR=
 sign_in() {
-  rm -f "$W/jar" "$W/all-headers"
-  hop GET "$BASE/auth/login?connector=$1"; follow
-  local action; action=$(form_action)
-  [[ -n "$action" ]] || return 1
-  if [[ "$1" == local ]]; then
-    hop POST "$action" --data-urlencode "login=$2" --data-urlencode "password=$3"
-  else
-    hop POST "$action" --data-urlencode "username=$2" --data-urlencode "password=$3"
+  rm -f "$W/jar" "$W/all-headers"; SIGNIN_ERROR=
+  local field=username action
+  [[ "$1" == local ]] && field=login
+  if hop GET "$BASE/auth/login?connector=$1" && follow && [[ "$CODE" == 2* ]]; then
+    action=$(form_action)
+    if [[ -z "$action" ]]; then SIGNIN_ERROR="no sign-in form at $HOP"
+    elif hop POST "$action" --data-urlencode "$field=$2" --data-urlencode "password=$3" && follow && [[ "$CODE" == 2* ]]; then return 0
+    fi
   fi
-  follow
+  SIGNIN_ERROR="sign-in of $2 through $1 failed: ${SIGNIN_ERROR:-$HOP -> $CODE}"
+  echo "$SIGNIN_ERROR" >&2
+  return 1
 }
 # token USER: an access token from the Keycloak test realm (password grant, client ambit-cli-test).
 token() { command curl -s --max-time 10 -d grant_type=password -d client_id=ambit-cli-test -d username="$1" -d password="$1-test-pass" \
@@ -183,6 +195,11 @@ sso_settled() {
   kubectl -n "$1" rollout status deploy/ambit-console --timeout=180s >/dev/null
   wait_for 120 "[[ \$(kubectl -n '$1' get pods -l 'app.kubernetes.io/name in (dex,ambit-console),!ambit-test-probe' -o name | wc -l) -eq 2 ]]" ||
     fail "old Dex or console pods still exist: $(kubectl -n "$1" get pods -l 'app.kubernetes.io/name in (dex,ambit-console),!ambit-test-probe' --no-headers)"
+  # A console writes the record of a first sign-in only while it holds the key Lease, and a new console pod gets it about 15 s
+  # after it is ready (the old holder's Lease has to expire); until then such a sign-in gets 503 (docs/oauth.md). Wait for it.
+  local holder="kubectl -n '$1' get lease ambit-key-writer -o jsonpath='{.spec.holderIdentity}'" console="live_pod '$1' -l app.kubernetes.io/name=ambit-console"
+  wait_for 120 "[[ \$($holder) == \$($console) ]]" ||
+    fail "the new console pod does not hold the key Lease (holder: $(eval "$holder"), pod: $(eval "$console"))"
   # The Dex image (distroless since v2.46) has no shell, so the 20 requests come from a short-lived pod that carries Dex's
   # label (the Dex NetworkPolicy lets Dex's own pods reach port 5556). It has no ports, so the Service never selects it, and its label
   # ambit-test-probe keeps a leftover probe out of the pod count above. The first request (a new pod's DNS lookup took 1 s) is a warm-up.

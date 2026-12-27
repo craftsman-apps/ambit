@@ -107,6 +107,7 @@ hop() {
   LOC=$(awk 'tolower($1)=="location:"{print $2}' "$W/hdr" | tr -d '\r')
   if [[ -n "$LOC" && "$LOC" != http* ]]; then LOC="$(sed -E 's|^(https?://[^/]+).*|\1|' <<<"$u")$LOC"; fi
   cat "$W/hdr" >> "$W/all-headers"
+  if [[ -n "${HOPLOG:-}" ]]; then local p=${u#*://}; echo "$(date -u +%H:%M:%S) HOP $m ${p%%\?*} ${CODE:-000}" >> "$HOPLOG"; fi  # DIAG, not committed
 }
 # follow: keep following redirects until a non-redirect response.
 follow() { local n=0; while [[ "$CODE" =~ ^30 && $n -lt 15 ]]; do hop GET "$LOC"; n=$((n+1)); done; }

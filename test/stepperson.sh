@@ -271,7 +271,7 @@ assert len(ev) == 1, ev
 assert ev[0]["email"] == "bob@example.com" and "keys=1 agents=1 grants=0" in ev[0]["detail"], ev[0]
 PY
 kubectl -n "$NS" get configmap ambit-offboarded -o jsonpath='{.data.emails}' | grep -q carol@example.com || fail "4 carol is no longer on the offboarding list after the window end"
-sign_in local carol@example.com "$CAROL_PW" || fail "4 carol's sign-in did not finish"
+sign_in local carol@example.com "$CAROL_PW" || true  # the callback answers 403: CODE and the body say why
 [[ "$CODE" == 403 ]] && grep -q 'Sign-in refused: this account cannot sign in.' "$W/body" || fail "4 carol is no longer refused as offboarded (HTTP $CODE): $(head -c 200 "$W/body")"
 [[ $(me_status) == 401 ]] || fail "4 carol got a session after the window end"
 pass "4 window end: bob's key deleted, his itself-mode agent's orphan clock started (active), one legacy-retired event (keys=1 agents=1 grants=0), retiredAt written; carol stays offboarded"

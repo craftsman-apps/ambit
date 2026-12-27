@@ -138,6 +138,14 @@ func (in *ModelAddInput) check() error {
 	case in.Model == "":
 		return badField("model", "Give the model ID: the name the provider uses for the model, for example gpt-5.2.")
 	}
+	if in.BaseURL != "" {
+		if hasUserInfo(in.BaseURL) {
+			return badField("baseURL", "The base URL "+noUserInfo+".")
+		}
+		if !validURL(in.BaseURL) {
+			return badField("baseURL", "The base URL must look like http://vllm.models.svc:8000/v1: http or https, a host, and the API path.")
+		}
+	}
 	switch in.Credentials {
 	case "entered":
 		if _, err := in.ModelKeys.entries(in.Provider); err != nil {
@@ -513,7 +521,19 @@ func validateModelOffline(ctx context.Context, m *v1.Model) ([]string, error) {
 
 func modelView(m v1.Model) ModelView {
 	return ModelView{Name: m.Name, DisplayName: m.Spec.DisplayName, Model: m.Spec.Model, Provider: m.Spec.Provider,
-		AllowedGroups: nonNil(m.Status.AllowedGroups), AllowedUsers: nonNil(m.Status.AllowedUsers), Ready: "Unknown", Price: m.Spec.Price}
+		AllowedGroups: nonNil(m.Status.AllowedGroups), AllowedUsers: nonNil(m.Status.AllowedUsers), Ready: "Unknown", Price: m.Spec.Price,
+		BaseURL: apprecord.HideUserInfo(m.Spec.BaseURL), AdditionalBaseURLs: sanitizedAdditionalBaseURLs(m)}
+}
+
+// sanitizedAdditionalBaseURLs returns the non-empty base URLs of the model's additional endpoints, with credentials hidden.
+func sanitizedAdditionalBaseURLs(m v1.Model) []string {
+	var out []string
+	for _, e := range m.Spec.AdditionalEndpoints {
+		if e.BaseURL != "" {
+			out = append(out, apprecord.HideUserInfo(e.BaseURL))
+		}
+	}
+	return out
 }
 
 // dropSecret deletes the Secret this request created, and only that exact one (UID precondition).

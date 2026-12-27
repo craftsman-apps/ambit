@@ -10,6 +10,7 @@ import { GroupField } from "@/components/group-field";
 import { PeopleField } from "@/components/people-field";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Shell } from "@/components/shell";
+import { ruleSavedNewServer } from "@/lib/agents";
 import { ruleProblems } from "@/lib/forms";
 import { TOOL_BUDGET, build, kindOf, listSearch, prefill, split, valueOf, type LimitKind } from "@/lib/rule-form";
 
@@ -29,8 +30,10 @@ function RulePage({ name, search }: { name?: string; search: RuleFormSearch }) {
   const admin = me.data?.role === "admin";
   const config = useConfig();
   const d = useDetail(useRules(), (r) => r.name === name, name ?? "");
-  // Cancel and Save return to the list with the same filter and the rule selected.
-  const back = (rule?: string) => navigate({ to: "/access-rules", search: listSearch(search.filter, rule ?? search.rule) as never });
+  // Cancel and Save return to the list with the same filter and the rule selected. After a rule with a new server is
+  // saved, the list also says that agents need that server in their own scope.
+  const back = (rule?: string, newServer = false) => navigate({ to: "/access-rules", search: listSearch(search.filter, rule ?? search.rule) as never,
+    ...(newServer ? { state: { [ruleSavedNewServer]: true } as never } : {}) });
   const list = { label: "Access rules", to: "/access-rules", search: listSearch(search.filter, name ?? search.rule) };
   const form = (r?: RuleView) => <RuleForm key={name ?? "new"} name={name} init={r} pre={search} repository={config.data?.repository} onDone={back} />;
   return (
@@ -59,7 +62,7 @@ function ReadOnly({ r, onBack }: { r: RuleView; onBack: () => void }) {
   );
 }
 
-function RuleForm({ name, init: current, pre, repository, onDone }: { name?: string; init?: RuleView; pre: RuleFormSearch; repository?: string; onDone: (name?: string) => void }) {
+function RuleForm({ name, init: current, pre, repository, onDone }: { name?: string; init?: RuleView; pre: RuleFormSearch; repository?: string; onDone: (name?: string, newServer?: boolean) => void }) {
   // One snapshot of the rule: the values that the form shows and the version that it sends come from the same read. A list that
   // is read again while the form is open does not change them; if the rule has changed, Save is refused (409) and the page is reloaded.
   const [init] = useState(current);
@@ -89,10 +92,11 @@ function RuleForm({ name, init: current, pre, repository, onDone }: { name?: str
   const toolCount = chosenServers.reduce((n, sa) =>
     n + (sa.tools?.length ?? servers.data?.find((x) => x.name === sa.name)?.tools.length ?? 0), 0);
   const openedOn = init?.version; // the server refuses a save when the rule has changed since
+  const addedServer = chosenServers.some((s) => !(init?.servers ?? []).some((o) => o.name === s.name));
   const save = useMutation({
     mutationFn: (body: RuleInput) =>
       name ? sendJSON("PUT", `/api/access-rules/${encodeURIComponent(name)}`, body) : sendJSON("POST", "/api/access-rules", body),
-    onSuccess: (res) => { qc.invalidateQueries(); if (isProposed(res)) setPR(res.pullRequest); else onDone(name ?? (res as RuleView).name); },
+    onSuccess: (res) => { qc.invalidateQueries(); if (isProposed(res)) setPR(res.pullRequest); else onDone(name ?? (res as RuleView).name, addedServer); },
     // The rule is gone: read the list again, so the page says so and Save goes off.
     onError: (e) => { if (e instanceof ApiError && e.status === 404) qc.invalidateQueries({ queryKey: ["rules"] }); },
   });

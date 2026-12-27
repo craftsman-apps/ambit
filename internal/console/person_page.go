@@ -21,6 +21,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -206,19 +207,28 @@ type erasures struct {
 	marks map[string][]erasePeriod
 }
 
+// readErasures reads the pubkeys ConfigMap once for the salt and the erased marks: the console's plain kube client is
+// limited to 5 requests a second, and the admin pages and the own-budget route share it with erasures and key cleanup.
 func readErasures(ctx context.Context, k *CaptureKeys) (erasures, error) {
 	if k == nil {
 		return erasures{}, nil
 	}
-	salt, err := k.Salt(ctx)
-	if errors.Is(err, ErrCaptureNoSalt) {
+	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
 		return erasures{}, nil
 	}
 	if err != nil {
 		return erasures{}, err
 	}
-	marks, err := k.ErasedMarkScopes(ctx)
-	return erasures{salt, marks}, err
+	salt := decodeSalt(cm.Data)
+	if salt == nil {
+		return erasures{}, nil // ErrCaptureNoSalt: nothing was ever captured
+	}
+	marks, err := erasedMarks(cm.Data)
+	if err != nil {
+		return erasures{}, err
+	}
+	return erasures{salt, marks}, nil
 }
 
 // covers says whether the person who holds the address since then was erased. The mark of an earlier holder's erasure ends at
@@ -232,6 +242,16 @@ func (e erasures) covers(email string, since time.Time) bool {
 		return marked
 	}
 	return slices.ContainsFunc(periods, func(p erasePeriod) bool { return p.To.IsZero() || p.To.After(since) })
+}
+
+// periodsOf returns the erasure marks of an address: marked says whether it was ever erased, and periods is nil for a mark
+// without a period (the whole history is erased).
+func (e erasures) periodsOf(email string) (periods []erasePeriod, marked bool) {
+	if e.salt == nil {
+		return nil, false
+	}
+	periods, marked = e.marks[capture.SubjectHash(e.salt, strings.ToLower(strings.TrimSpace(email)))]
+	return periods, marked
 }
 
 func (c *Catalog) personPage(w http.ResponseWriter, r *http.Request, s Session) {
@@ -515,11 +535,20 @@ func (c *Catalog) personBudgets(ctx context.Context, email string, h holder, gro
 				continue
 			}
 			if own {
+				j := slices.IndexFunc(users, func(u LimitUse) bool { return u.Email == email })
+				if j < 0 && l.Unknown { // the limit was marked because two limits can write a key, and this person is not in the list
+					l.Used, l.Percent = nil, nil
+					continue
+				}
 				use := LimitUse{}
-				if j := slices.IndexFunc(users, func(u LimitUse) bool { return u.Email == email }); j >= 0 {
+				if j >= 0 {
 					use, counted = users[j], true
 				}
 				l.Used, l.Percent = &use.Used, &use.Percent
+				continue
+			}
+			if l.Unknown {
+				l.Used, l.Percent = nil, nil
 			}
 		}
 		if !counted && !slices.Contains(groups, b.Group) {

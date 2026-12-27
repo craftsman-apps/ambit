@@ -175,6 +175,31 @@ for part in gateway guard collector console clickhouse; do
       row $((base - 1000)) "$part" "$part-new" 1 0 >> "$RAW/upgrade-parts-samples.tsv" ;;
   esac
 done
+# The pod templates of guard, collector and console changed; those of the gateway and ClickHouse did not. The real function
+# reads them with kubectl: here kubectl prints the workloads.
+workloads() { # image of guard, collector and console
+  python3 - "$1" <<'PYW'
+import json, sys
+def w(name, labels, image, kind="Deployment"):
+    return {"kind": kind, "metadata": {"name": name},
+            "spec": {"template": {"metadata": {"labels": labels}, "spec": {"containers": [{"name": "c", "image": image}]}}}}
+items = [w("ambit", {"gateway.networking.k8s.io/gateway-name": "ambit"}, "gw:1"),
+         w("ambit-guard", {"app.kubernetes.io/name": "ambit-guard"}, sys.argv[1]),
+         w("ambit-otel-collector", {"app.kubernetes.io/name": "ambit-otel-collector"}, sys.argv[1]),
+         w("ambit-console", {"app.kubernetes.io/name": "ambit-console"}, sys.argv[1]),
+         w("ambit-clickhouse", {}, "ch:1", "StatefulSet")]
+print(json.dumps({"items": items}))
+PYW
+}
+kubectl() { workloads "$TEMPLATE_IMAGE"; }
+TEMPLATE_IMAGE=old upgrade_templates_snapshot "$RAW/upgrade-templates-before.tsv"
+TEMPLATE_IMAGE=new upgrade_templates_snapshot "$RAW/upgrade-templates-after.tsv"
+check "flow: a template line per part" "$(cut -f1 "$RAW/upgrade-templates-after.tsv" | tr '\n' ' ')" "clickhouse collector console gateway guard "
+kubectl() { return 1; }
+printf 'stale\n' > "$RAW/upgrade-templates-failed.tsv"
+upgrade_templates_snapshot "$RAW/upgrade-templates-failed.tsv"
+check "flow: a failed read of the workloads leaves no template file" "$([[ -e "$RAW/upgrade-templates-failed.tsv" ]] && echo left || echo none)" none
+unset -f kubectl
 # One successful call per path before, during and after the window, and console requests around it.
 for path in llm mcp; do
   h=$(head -1 "$RAW/upgrade-$path.hashes" | cut -f1)

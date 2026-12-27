@@ -42,5 +42,6 @@ search_users
 sub_issue_write
 ui_get
 update_issue_comment
+update_issue_status
 update_pull_request
 update_pull_request_branch

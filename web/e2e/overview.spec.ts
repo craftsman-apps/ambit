@@ -39,6 +39,7 @@ const fresh = (): State => ({
   models: [model("gpt")], servers: [server("time")], rules: [rule("eng")], requests: [], held: [], connections: [], dependencies: [dep("Gateway", true), dep("ClickHouse", true)],
   budgets: [budget("eng", 10)], agents: [], adminKeys: [], ownKeys: [], unfinishedModels: [], unfinishedApps: [],
   access: { groups: ["eng"], models: ["gpt"], servers: [{ server: "time", allTools: true, tools: [], rules: ["eng"] }] },
+  myBudget: { budgets: [], countsMissing: false },
   daily: [{ day: day(1), kind: "llm", requests: 80, refused: 2, failed: 1 }, { day: day(1), kind: "mcp", requests: 20, refused: 0, failed: 0 }, { day: TODAY, kind: "llm", requests: 30, refused: 1, failed: 0 }],
   previous: [{ day: day(8), kind: "llm", requests: 90, refused: 1, failed: 1 }],
   summaryStatus: 200, dependenciesStatus: 200, refused: [call(1), call(2)], guardTotal: 0, delay: 0,
@@ -63,6 +64,7 @@ async function mock(page: Page, s: State): Promise<string[]> {
       case "/api/people/held": return json(route, { held: s.held ?? [] });
       case "/api/connections": return s.connectionsStatus ? json(route, { error: "The connections could not be read." }, s.connectionsStatus) : json(route, s.connections);
       case "/api/me/access": return json(route, s.access);
+      case "/api/me/budget": return json(route, s.myBudget);
       case "/api/dependencies": return s.dependenciesStatus === 200 ? json(route, s.dependencies) : json(route, { error: "The health check failed." }, s.dependenciesStatus);
       case "/api/budgets": return json(route, s.budgets);
       case "/api/agents": return json(route, { agents: s.agents, settings: { enabled: true, maxTotal: 50, maxPerPerson: 10, keyMaxDays: 90 } });

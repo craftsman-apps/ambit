@@ -77,6 +77,12 @@ Checked on 2026-12-16 with `helm template` (Helm 4.3.0): the chart of v0.8.2 wit
 
 The same holds for every other value that the old chart set and the new chart changed: for example `evidence.enabled` (a value that the old chart set to `false`), ClickHouse and collector images and limits, and the agentgateway namespaces. If you must use `--reuse-values`, add `--set` for each value that you want to move.
 
+### A pinned console image
+
+If your values set `console.image.tag` to a version other than the one you upgrade to, `ambit upgrade` names the tag and the new version before it asks `Upgrade? [y/N]`. Set `console.image.tag` to the new version in your values file and pass it with `-f` (with `--reuse-values` to keep the other stored values), or with Helm: `--reset-then-reuse-values --set console.image.tag=<version>`. With `--yes` or no terminal it prints the warning and goes on. With `<new tag>@<old digest>` the digest decides which image runs.
+
+After the upgrade, `ambit upgrade` reads the containers of the Ambit Deployments and ends with a warning instead of a success when they do not run the new image, or when the images were not checked (the stored values could not be read, the Deployments could not be listed, or no container runs the console image repository). A mirror with the right tag, an image named by digest and a tag followed by a digest give no warning.
+
 ## What you see while an upgrade runs
 
 Measured on a kind cluster for the move of ToolHive from 0.79.1 to 0.80.0 with `helm upgrade --wait`, in three upgrades. In each, one model call, one MCP `initialize` and one MCP `tools/call` ran every second through the upgrade, the test steps and the rollback (1,926 calls in all). In one of them, 8 more `initialize` requests ran every second (2,146). Other moves are described in their own sections below.
@@ -116,6 +122,73 @@ Without `--reuse-values`, `-f` replaces all values: your other settings would go
 the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard` runs. To turn it off again, put
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
+
+## To 0.11.0: what to do, in order (0.11.0)
+
+This is the short list for an upgrade from 0.10.0 to 0.11.0. Each point names the section below that has the details. `ambit upgrade` prints the sections that apply to your install.
+
+**Before the upgrade**
+
+1. **Change scripts that approve or deny server requests** through the console API: they must send the request's `uid` ([request UID](#to-the-release-where-approve-and-deny-need-the-request-uid-0110)).
+2. **Choose a time with little traffic.** Open MCP sessions end, because the proxy of every image MCP server restarts. The bundled ClickHouse restarts once too ([ToolHive 0.82.0](#to-the-release-with-toolhive-0820-and-the-toolhive-registry-api-v1100-0110), [ClickHouse](#to-the-release-with-clickhouse-263843-0110)).
+3. **If your own client signs in through Ambit's Dex,** check the methods and parameters that it sends ([sign-in requests](#to-the-release-where-the-gateway-passes-to-dex-only-what-the-sign-in-uses-0110)).
+4. **If you forward ToolHive's own audit records** to your monitoring, update your rules. **If an image MCP server uses `transport: streamable-http` or `sse`,** read what ToolHive's proxy now answers 502 to ([ToolHive 0.82.0](#to-the-release-with-toolhive-0820-and-the-toolhive-registry-api-v1100-0110)).
+5. **If you set `console.image.tag` yourself,** set it to 0.11.0 in the same upgrade ([a pinned console image](#a-pinned-console-image)).
+
+**The upgrade**
+
+6. Run `ambit upgrade` (or `ambit upgrade --local`). It applies the dependency CRDs first (ToolHive CRDs 0.82.0), then `ambit-crds`, then `ambit`. With Helm only, do the same steps in the same order, and use `helm upgrade --reset-then-reuse-values`, not `--reuse-values` ([which flag keeps which values](#helm-which-flag-keeps-which-values)).
+7. If you use the `ambit validate` workflow, raise its image tag to `0.11.0`.
+
+**After the upgrade**
+
+8. Load open console tabs again, or their Approve and Deny are refused.
+9. Check that no `MCPServer` is `Failed` (`kubectl get mcpservers -A`), that the pods are ready, and that `ambit status` and `ambit check` show no new failure.
+10. Ambit now restarts the proxy of a `stdio` MCP server by itself when the server's pod was replaced and it no longer answers. Some cases still need the restart command ([Server versions and restarts](mcp-gateway.md#server-versions-and-restarts)). The controller gets one new right for this: it reads pods in Ambit's namespace ([Pod Security and service accounts](install.md#pod-security-and-service-accounts)).
+
+**Rolling back.** `helm rollback` to 0.10.0 works and restarts ClickHouse and the pods of ToolHive. The ToolHive CRDs stay at 0.82.0, which ToolHive 0.81.0 runs with. Roll back an install made with Helm 4 with `--server-side=false` ([Rolling back an install made with Helm 4](#rolling-back-an-install-made-with-helm-4)).
+
+## To the release where approve and deny need the request UID (0.11.0)
+
+- **`POST /api/server-requests/{name}/approve` and `POST /api/server-requests/{name}/deny` need `uid` in the body.** Read the request first and send the `uid` that `GET /api/server-requests` gives for it, after you read it. A request without `uid` gets 400. A request whose `uid` is not the one of the request that now has this name gets 409. In both cases nothing is decided. A script that approves or denies must send `uid`.
+- **Load open console tabs again** after the upgrade. A page from before the upgrade does not send `uid`, so its Approve and Deny are refused.
+- **A model base URL with a user name or password** (`https://name:secret@host/v1`) is now refused when a model is added in the console. A Model from kubectl or Git is not refused. The page of a Model with such an address, also in `additionalEndpoints`, says what to change, and the Model keeps working. The command below prints the namespace and the name of each such Model, not the address:
+
+```sh
+kubectl get models.ambitproject.dev -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{" "}{.spec.baseURL}{" "}{.spec.additionalEndpoints[*].baseURL}{"\n"}{end}' | grep -E '://[^/?# ]*@' | cut -d' ' -f1
+```
+
+  Change the address of each one to an address without them, and replace the password at the provider, because it was stored in the cluster (and in Git with GitOps).
+
+## To the release where the Gateway passes to Dex only what the sign-in uses (0.11.0)
+
+- **The Gateway passes to Dex only the methods and parameters that Ambit's sign-in uses.** Nothing to do for the console, the CLI and the sign-in through your identity provider: the local account and every configured connector sign in as before. If your own client signs in through Ambit's Dex and sends a method or a parameter that Ambit's sign-in does not use, an address longer than the limit (2048 bytes on `/dex/auth` and the other Dex paths, 8192 bytes on `/dex/callback`), or a password-form body longer than 8192 bytes, the Gateway refuses the request before it reaches Dex: `403` for a parameter name that is not in the list, a name that cannot be decoded, the address length, a password-form body over 8192 bytes, or a POST under `/dex/auth` that is not the password form path; `404` for a method or path that is not passed to Dex. To see a refusal, look at the answer: it is the Gateway's own `403` or `404`, and the Gateway pod log (`kubectl -n <namespace> logs -l gateway.networking.k8s.io/gateway-name=ambit`) has the line for the request with that status; Dex's log (`kubectl -n <namespace> logs deploy/ambit-dex`) has no entry for it. The methods, paths and parameter names are in [What of Dex is reachable](install.md#what-of-dex-is-reachable).
+
+## To the release with ClickHouse 26.3.84.3 (0.11.0)
+
+**What you do:** nothing, and no value you set changes. The bundled ClickHouse moves from 26.3.83.10 to 26.3.84.3, a newer patch on the same 26.3 LTS line, pinned by its digest.
+
+- Only an install that runs the bundled ClickHouse (`evidence.enabled: true`, the default from 0.9.0, and no `evidence.clickhouse.external`) is affected. With your own ClickHouse (`evidence.clickhouse.external.host`), nothing changes.
+- The bundled ClickHouse pod restarts once. Audit records that are sent while ClickHouse is away wait in the collector and are written after it is back. They are lost only when a collector stops in that time, or up to about 45 seconds after; Audit then shows the time in which records can be missing ([Audit](audit.md)). The ClickHouse volume and its tables stay as they are: no schema change and no data migration.
+- With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the image tag of the old release, so ClickHouse would stay on 26.3.83.10. If you copy images to your own registry, copy the new digest from `charts/ambit/values.yaml`.
+- **Rollback.** `helm rollback` to 0.10.0 works and restarts ClickHouse with the 26.3.83.10 image; the data volume and schema are compatible in both directions.
+
+## To the release with ToolHive 0.82.0 and the ToolHive registry API v1.10.0 (0.11.0)
+
+**What you do:** nothing; no value you set changes. The image pins, the ToolHive chart dependency and the dependency CRDs move. If you apply the dependency CRDs yourself, apply the ToolHive CRDs 0.82.0 first; `ambit upgrade` applies them in order. The CRDs add only the optional `displayName` field to `VirtualMCPServer` and `MCPExternalAuthConfig`, so stored objects stay valid.
+
+**What you notice.** The proxy of every image MCP server restarts once, about 20 s after `helm upgrade` returns, and an open MCP session ends: one call can fail with HTTP 500 while the restart runs (see [What you see while an upgrade runs](#what-you-see-while-an-upgrade-runs)). ToolHive's proxy now answers 502 when an image server with `transport: streamable-http` or `sse` answers a notification with an event stream (with `sse`: any POST); the tools of such a server can be missing until the server is corrected.
+
+| Part | Version |
+|---|---|
+| ToolHive (operator, proxy runner and vMCP images, chart dependency, CRDs) | 0.82.0, from 0.81.0 |
+| ToolHive registry API image | v1.10.0, from v1.9.0 |
+| Unchanged | Kubernetes libraries v0.37.4, agentgateway v1.8.1 |
+
+- **ToolHive's own audit log changed.** If you forward ToolHive's auth server or proxy audit records to your own SIEM, update your rules. Denial of an unknown MCP method now records `denial_reason: unsupported_method` (was `policy_denied`). A rate-limited `/oauth/authorize` request records outcome `denied` and reason `rate_limited` (was `error` and `temporarily_unavailable`). The auth server adds anonymous success events for open endpoints with `metadata.extra.open_endpoint: true`. Repeated `auth_server.upstream_token.refresh` failures are limited to one per minute for each token and reason; skipped repeats are in `metadata.extra.suppressed_repeats`. Ambit's Audit page and `calls.csv` are not affected: they record the gateway access log, not ToolHive's audit stream.
+- **Large numbers in tool arguments.** ToolHive's stdio proxy rounds whole numbers above 2^53 in tool arguments (fixed on ToolHive's main branch after 0.82.0). Send such IDs as text until the next ToolHive release.
+- **Stdio servers (issue 1265).** ToolHive 0.82.0 still answers later `initialize` requests from the proxy's cache after the stdio server's pod or container was replaced, so the repair is still needed. Ambit does it by itself now: when the read of the server's tools fails after its pod or container was replaced, the controller restarts the server's proxy ([Server versions and restarts](mcp-gateway.md#server-versions-and-restarts)). The command `kubectl -n <namespace> rollout restart deployment/<server name>` is needed only in the cases that section lists.
+- **Rollback.** `helm rollback` to 0.10.0 works and restarts the pods that run again. Helm rollback does not change CRDs; the ToolHive 0.81.0 operator runs with the 0.82.0 CRDs. With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the image tags of the old release, so the ToolHive and registry API images stay on the old versions. If you copy images to your own registry, copy the new digests from `charts/ambit/values.yaml`.
 
 ## To 0.10.0: what to do, in order (0.10.0)
 

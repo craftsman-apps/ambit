@@ -136,6 +136,16 @@ test.describe("person page", () => {
     expect(calls).toHaveLength(1);
   });
 
+  test("says that agents need a server in their own scope, with a link to the person's agents", async ({ page }) => {
+    await mock(page);
+    await page.goto(danaPage);
+    const note = main(page).getByTestId("agent-scope-note");
+    await expect(note).toContainText("Agents can use a server only when their own scope lists it.");
+    const link = note.getByRole("link", { name: "this person's agents" });
+    await expect(link).toHaveAttribute("href", "#agents");
+    await expect(page.locator("#agents")).toBeVisible();
+  });
+
   test("an offboarded person shows the record and no access", async ({ page }) => {
     await mock(page, { person: () => ({ body: offboarded }) });
     await page.goto(danaPage);
@@ -307,6 +317,7 @@ test.describe("who sees the two pages", () => {
       for (const path of [danaPage, "/people/p-zzzzzzzzzzzzzzzzzzzzzzzz", "/settings/apps/github"]) {
         await page.goto(path);
         await expect(main(page).getByRole("alert")).toHaveText("Only admins can see this page.");
+        await expect(main(page).getByTestId("agent-scope-note")).toHaveCount(0);
       }
       await page.waitForLoadState("networkidle");
       expect(seen.filter((s) => /\/api\/people\/(p-|lookup)/.test(s.path) || s.path === "/api/apps/github/page")).toEqual([]);

@@ -10,6 +10,7 @@ create_record_comment
 create_records_for_table
 create_skill
 create_table
+create_view
 delete_automation
 delete_interface
 delete_page

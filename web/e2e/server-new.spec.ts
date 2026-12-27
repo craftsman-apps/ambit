@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { type Setup, requests, setup, snap, panel, row, signInIfLive } from "./detail-mock";
+import { goTo, menu } from "./nav";
 
 // /servers/new (issue 486, 477): Add server for admins, Request a server for everyone else, the warning when no other
 // approver is known, Withdraw, and the queue in the right column. Every API answer is a mock (see detail-mock.ts).
@@ -190,6 +191,149 @@ test.describe("Withdraw and the queue", () => {
     await page.goto("/servers");
     await page.getByRole("button", { name: "Withdraw wiki" }).click();
     await expect(page.getByTestId("request-wiki").getByRole("alert")).toContainText("this request was already decided");
+  });
+
+  test("Approve and Deny send the UID of the request that was shown; a refusal says the request was replaced", async ({ page }) => {
+    const seen: NonNullable<Setup["seen"]> = [];
+    await setup(page, { requests: [requests[1]], seen });
+    let approvedBody: unknown;
+    await page.route("**/api/server-requests/req-jira/approve", async (route) => {
+      approvedBody = route.request().postDataJSON();
+      await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "This request was replaced after you opened the page. Reload the page, read the new request and decide again." }) });
+    });
+    await page.goto("/servers");
+    const card = page.getByTestId("request-jira");
+    await card.getByRole("button", { name: "Approve jira" }).click();
+    await expect(card.getByText("This request was replaced after you opened the page")).toBeVisible();
+    expect(approvedBody).toEqual({ comment: "", uid: "uid-req-jira" });
+    await card.getByRole("button", { name: "Deny" }).click();
+    await expect.poll(() => seen.filter((s) => s.method === "POST" && s.path === "/api/server-requests/req-jira/deny").map((s) => s.body))
+      .toEqual([{ comment: "", uid: "uid-req-jira" }]);
+  });
+
+  // The list is read again when the window gets the focus: a request that was replaced under the same name must not be
+  // decided by somebody who read the one before.
+  const replacement = { ...requests[1], uid: "uid-req-jira-new", url: "https://mcp.replaced.example/v1/mcp" };
+  const readAgain = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+
+  test("a request replaced under the same name turns Approve and Deny off until the new one is shown", async ({ page }) => {
+    const o: Setup & { seen: NonNullable<Setup["seen"]> } = { requests: [requests[1]], seen: [] };
+    await setup(page, o);
+    await page.goto("/servers");
+    const card = page.getByTestId("request-jira");
+    await card.getByLabel("Comment for the requester").fill("Looks right");
+    o.requests = [replacement];
+    await readAgain(page);
+    const notice = card.getByRole("alert");
+    await expect(notice).toContainText("This request was replaced after you opened the page");
+    await expect(card.getByRole("button", { name: "Approve jira" })).toBeDisabled();
+    await expect(card.getByRole("button", { name: "Deny" })).toBeDisabled();
+    expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze()).violations).toEqual([]);
+    await expect(card).not.toContainText("mcp.replaced.example"); // the card still shows what was read
+    expect(seenPosts(o.seen)).toEqual([]);
+    await card.getByRole("button", { name: "Show the new request" }).click();
+    await expect(notice).toHaveCount(0);
+    await expect(card).toBeFocused(); // the focused button went away
+    await expect(card).toContainText("mcp.replaced.example");
+    await expect(card.getByLabel("Comment for the requester")).toHaveValue(""); // it was written about the other request
+    await card.getByRole("button", { name: "Approve jira" }).click();
+    await expect.poll(() => seenPosts(o.seen).map((s) => s.body)).toEqual([{ comment: "", uid: "uid-req-jira-new" }]);
+  });
+
+  test("a page reload shows the new request with its buttons on", async ({ page }) => {
+    const o: Setup & { seen: NonNullable<Setup["seen"]> } = { requests: [requests[1]], seen: [] };
+    await setup(page, o);
+    await page.goto("/servers");
+    const card = page.getByTestId("request-jira");
+    await expect(card.getByRole("button", { name: "Deny" })).toBeEnabled();
+    o.requests = [replacement];
+    await readAgain(page);
+    await expect(card.getByRole("button", { name: "Deny" })).toBeDisabled();
+    await page.reload();
+    await card.getByRole("button", { name: "Deny" }).click();
+    await expect.poll(() => seenPosts(o.seen).map((s) => s.body)).toEqual([{ comment: "", uid: "uid-req-jira-new" }]);
+  });
+
+  test("a card that went away and came back still knows which request was shown", async ({ page }) => {
+    const o: Setup = { requests: [requests[1]] };
+    await setup(page, o);
+    await page.goto("/servers");
+    const card = page.getByTestId("request-jira");
+    await expect(card.getByRole("button", { name: "Deny" })).toBeEnabled();
+    // The quick look of a server takes the column of the queue, so the card is gone while the list changes.
+    await page.getByTestId("server-time").locator("td").nth(2).click();
+    await expect(card).toHaveCount(0);
+    o.requests = [replacement];
+    const read = page.waitForResponse("**/api/server-requests");
+    await readAgain(page);
+    await read;
+    await page.keyboard.press("Escape");
+    await expect(card.getByRole("button", { name: "Deny" })).toBeDisabled();
+    // The same when a read between the delete and the create finds no request.
+    await card.getByRole("button", { name: "Show the new request" }).click();
+    o.requests = [];
+    await readAgain(page);
+    await expect(card).toHaveCount(0);
+    o.requests = [requests[1]];
+    await readAgain(page);
+    await expect(card.getByRole("button", { name: "Deny" })).toBeDisabled();
+  });
+
+  test("the request that was shown is still known after leaving the page inside the console", async ({ page }) => {
+    const o: Setup = { requests: [requests[1]] };
+    await setup(page, o);
+    await page.goto("/servers");
+    const card = page.getByTestId("request-jira");
+    await expect(card.getByRole("button", { name: "Deny" })).toBeEnabled();
+    o.requests = [replacement];
+    // Overview reads the list too, so the new request is already there when the person comes back.
+    const read = page.waitForResponse("**/api/server-requests");
+    await goTo(page, "Overview");
+    await read;
+    await goTo(page, "MCP servers");
+    await expect(card.getByRole("alert")).toContainText("This request was replaced");
+    await expect(card.getByRole("button", { name: "Deny" })).toBeDisabled();
+    await expect(card).not.toContainText("mcp.replaced.example");
+  });
+
+  test("another person who signs in after a sign-out does not get the request that the first one was shown", async ({ page }) => {
+    await setup(page, { requests: [requests[1]] });
+    await page.goto("/servers");
+    const card = page.getByTestId("request-jira");
+    await expect(card.getByRole("button", { name: "Deny" })).toBeEnabled();
+    // Sign out posts a form and the sign-in comes back through redirects: both load the page. This answer stands for both.
+    await page.route("**/auth/logout", (route) => route.fulfill({ contentType: "text/html", body: '<meta http-equiv="refresh" content="0;url=/servers">' }));
+    await page.unroute("**/api/**");
+    await setup(page, { role: "approver", requests: [replacement] });
+    await menu(page).getByRole("button", { name: "Account" }).click();
+    await menu(page).getByRole("button", { name: "Sign out" }).click();
+    await expect(card).toContainText("mcp.replaced.example");
+    await expect(card.getByRole("button", { name: "Deny" })).toBeEnabled();
+    await expect(card.getByRole("alert")).toHaveCount(0);
+  });
+
+  test("Show the new request does not move Approve, and the second click of a double click decides nothing", async ({ page }) => {
+    const o: Setup & { seen: NonNullable<Setup["seen"]> } = { requests: [requests[1]], seen: [] };
+    await setup(page, o);
+    await page.goto("/servers");
+    const card = page.getByTestId("request-jira");
+    const approve = card.getByRole("button", { name: "Approve jira" });
+    await expect(approve).toBeEnabled();
+    o.requests = [replacement];
+    await readAgain(page);
+    await expect(approve).toBeDisabled();
+    const before = (await approve.boundingBox())!;
+    await card.getByRole("button", { name: "Show the new request" }).click();
+    await expect(approve).toBeEnabled();
+    const after = (await approve.boundingBox())!;
+    expect(Math.abs(after.y - before.y)).toBeLessThan(before.height);
+    // A new request with more text can still move Approve under the pointer, so a second click does not decide.
+    await page.mouse.move(after.x + after.width / 2, after.y + after.height / 2);
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await card.getByLabel("Comment for the requester").fill("read it");
+    await approve.click();
+    await expect.poll(() => seenPosts(o.seen).map((s) => s.body)).toEqual([{ comment: "read it", uid: "uid-req-jira-new" }]);
   });
 
   test("a withdrawn request is in Decisions, and a name that is a server links to its History", async ({ page }) => {

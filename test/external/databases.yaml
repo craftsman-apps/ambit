@@ -29,7 +29,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, fsGroup: 101 }
       containers:
         - name: clickhouse
-          image: clickhouse/clickhouse-server:26.3.83.10@sha256:14fd78f6c843ad07e4c889829590e0ce4f9f9cf29ddb92d74452d5d2450e0e91
+          image: clickhouse/clickhouse-server:26.3.84.3@sha256:cc22f0708c1dd15ba2f43bcda44d4fd5de40ad2d3fa1a2237d387eb31307ed8c
           env:
             - { name: CLICKHOUSE_DB, value: audit }
             - { name: CLICKHOUSE_USER, value: ambit_ext }

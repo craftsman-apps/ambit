@@ -7,6 +7,7 @@ import { ApiError, getJSON, useMe, type PersonGrant, type PersonPageData } from 
 import { DetailHeader, DetailPage, DetailSkeleton, Empty, ErrorWithRetry, Facts, linkClass, Problems, Section, TitleHeading } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { agentPath } from "@/lib/agent-detail";
+import { agentScopeNote } from "@/lib/agents";
 import { personBudgetsNote } from "@/lib/budgets";
 import { BudgetNotes, Limit } from "@/routes/budgets";
 import { day, scopeName, statusText } from "@/routes/keys";
@@ -105,7 +106,10 @@ function Body({ p }: { p: PersonPageData }) {
             </span>
           : <span data-testid="person-groups" className="text-muted">not known</span>],
       ]} />
-      <Section id="access" title="What this person can use"><Access p={p} /></Section>
+      <Section id="access" title="What this person can use">
+        <Access p={p} />
+        {active && <p className="text-small text-muted" data-testid="agent-scope-note">{agentScopeNote} See <a href="#agents" className={linkClass}>this person's agents</a>.</p>}
+      </Section>
       <Section id="keys" title="Keys">
         {p.keys.length === 0 ? <Empty>No key.</Empty> : (
           <Table label="Keys" head={["Name", "Starts with", "Scope", "Status", "Last used"]}>

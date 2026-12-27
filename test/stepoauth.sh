@@ -534,6 +534,10 @@ wait_for 120 't=$(kubectl -n "'"$NS"'" get agentgatewaybackend ambit-mcp-public 
   fail "14 the public backend does not hold both front-door servers: $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath='{.spec.mcp.targets[*].name}' 2>/dev/null)"
 accepted() { kubectl -n "$NS" get agentgatewaypolicy "$1" -o jsonpath='{.status.ancestors[*].conditions[?(@.type=="Accepted")].status}' 2>/dev/null; }
 wait_for 120 '[[ "$(accepted ambit-mcp-public-oauth)" == *True* && "$(accepted ambit-mcp-public-auth)" == *True* ]]' || fail "14 the token or key policy is not accepted: oauth '$(accepted ambit-mcp-public-oauth)' keys '$(accepted ambit-mcp-public-auth)': $(kubectl -n "$NS" get agentgatewaypolicy ambit-mcp-public-oauth ambit-mcp-public-auth -o jsonpath='{range .items[*]}{.metadata.name}: {.status.ancestors[*].conditions[*].message}{"\n"}{end}')"
+# The console counts the keys a person made in the last hour (at most 10) in its memory: restart it, so that a second run of the
+# step on the same cluster (retry-once.sh) can make its keys again. mkkey waits for the new pod to take the key Lease (503).
+kubectl -n "$NS" rollout restart deploy/ambit-console >/dev/null
+kubectl -n "$NS" rollout status deploy/ambit-console --timeout=300s >/dev/null || fail "14 ambit-console did not restart"
 PW=$(admin_pw)
 sign_in local admin@ambit.local "$PW"
 mkkey oauth-key mcp; OKEY=$KEY; OKID=$KID

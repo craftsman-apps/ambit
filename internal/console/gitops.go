@@ -83,12 +83,18 @@ func Manifest(kind, name string, labels, annotations map[string]string, spec any
 
 // Propose opens a pull request that writes (manifest set) or deletes (manifest nil) one object.
 func (g *GitOps) Propose(ctx context.Context, verb, kind, plural, name, by string, manifest []byte) (PullRequest, error) {
-	return g.propose(ctx, verb, kind, plural, name, by, manifest, nil)
+	return g.propose(ctx, verb, kind, plural, name, by, "", manifest, nil)
+}
+
+// ProposeForRequest opens a pull request for an approved ServerRequest. The body carries the request's UID, so a lost
+// answer is found only for the same request object, not for another request that reuses its name.
+func (g *GitOps) ProposeForRequest(ctx context.Context, verb, kind, plural, name, by, requestUID string, manifest []byte) (PullRequest, error) {
+	return g.propose(ctx, verb, kind, plural, name, by, requestUID, manifest, nil)
 }
 
 // propose is Propose; basis, when set, is the file that the manifest was built from: the pull request is refused with
 // ErrBaseMoved when the file in the base branch is another one at the commit the branch starts from.
-func (g *GitOps) propose(ctx context.Context, verb, kind, plural, name, by string, manifest []byte, basis *Basis) (PullRequest, error) {
+func (g *GitOps) propose(ctx context.Context, verb, kind, plural, name, by, requestUID string, manifest []byte, basis *Basis) (PullRequest, error) {
 	if manifest != nil {
 		v, err := validator()
 		if err != nil {
@@ -109,7 +115,11 @@ func (g *GitOps) propose(ctx context.Context, verb, kind, plural, name, by strin
 	}
 	title := fmt.Sprintf("Ambit: %s %s %s", verb, humanKind(kind), name)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Requested by %s in the Ambit console.\n\n", by)
+	fmt.Fprintf(&b, "Requested by %s in the Ambit console.\n", by)
+	if requestUID != "" {
+		fmt.Fprintf(&b, "Request UID: %s\n", requestUID)
+	}
+	b.WriteString("\n")
 	if manifest != nil {
 		fmt.Fprintf(&b, "```yaml\n%s```\n\n", manifest)
 	} else {
@@ -182,20 +192,33 @@ func (g *GitOps) dropIfNotFirst(ctx context.Context, pr PullRequest, same func(b
 	return nil
 }
 
-// FindProposed returns the open pull request that Propose made for this verb, kind and name on behalf of by, or nil when there
-// is none. It is for a Propose whose answer was lost: the pull request may be there. A pull request of another person's
-// approval (its body names another person) is not taken.
-func (g *GitOps) FindProposed(ctx context.Context, verb, kind, name, by string) (*PullRequest, error) {
+// ErrProposalForOtherRequest means an open pull request for the same kind, name and person belongs to another request.
+var ErrProposalForOtherRequest = errors.New("an open pull request belongs to another request")
+
+// FindProposed returns the open pull request that ProposeForRequest made for this verb, kind, name and request UID on
+// behalf of by, or nil when there is none. It is for a Propose whose answer was lost: the pull request may be there. A
+// pull request of another person's approval (its body names another person) or of another request with the same name
+// (its body has another or no request UID) is refused with ErrProposalForOtherRequest.
+func (g *GitOps) FindProposed(ctx context.Context, verb, kind, name, by, requestUID string) (*PullRequest, error) {
 	prs, err := g.Repo.OpenPullRequests(ctx)
 	if err != nil {
 		return nil, err
 	}
 	prefix := fmt.Sprintf("%s%s-%s-%s-", branchPrefix, verb, strings.ToLower(kind), name)
+	var other *PullRequest
 	for _, pr := range prs {
 		// What follows the name is the time and nothing else: "a" must not find the pull request of "a-b".
 		if rest, ok := strings.CutPrefix(pr.Branch, prefix); ok && rest != "" && strings.Trim(rest, "0123456789") == "" && strings.EqualFold(pr.Author, by) {
-			return &pr, nil
+			if requestUID != "" && pr.RequestUID == requestUID {
+				return &pr, nil
+			}
+			if other == nil {
+				other = &pr
+			}
 		}
+	}
+	if other != nil {
+		return nil, fmt.Errorf("%w: %s", ErrProposalForOtherRequest, other.URL)
 	}
 	return nil, nil
 }

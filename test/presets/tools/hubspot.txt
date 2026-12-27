@@ -1,6 +1,8 @@
+crm_property_history
 discover_hubspot_schema
 get_aeo_metrics
 get_campaign_attribution_reports
+get_connected_accounts
 get_content_analytics_report
 get_conversation_channel_metadata
 get_crm_objects

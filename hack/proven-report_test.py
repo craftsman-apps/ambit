@@ -927,6 +927,43 @@ class Versions(unittest.TestCase):
         self.assertEqual(node["status"], "current")
 
 
+class Processor(unittest.TestCase):
+    """The load, restart and rollback results come from their own runners: each names its processor, and the two other runner
+    files of the release run are files of the release."""
+
+    def build(self, machines, runner_files):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        proof = os.path.join(d, "proof")
+        shutil.copytree(os.path.join(DATA, "proof"), proof)
+        for suite, machine in machines.items():
+            path = os.path.join(proof, "suites", suite + ".json")
+            doc = load(path)
+            doc["machine"] = machine
+            write(path, doc)
+        for name in runner_files:
+            write(os.path.join(proof, name), {"label": "ubuntu-latest"})
+        raw = os.path.join(d, "raw")
+        report = pr.build(args(proof_dir=proof, raw_dir=raw))
+        return {c["id"]: c for c in report["checks"]}, sorted(os.listdir(raw))
+
+    def test_each_result_names_the_processor_it_was_measured_on(self):
+        by, files = self.build({"stress": {"cpu_model": "AMD EPYC 9V45", "cpu_cores": 4}, "restarts": {"cpu_model": "Intel Xeon 6975P-C", "cpu_cores": 4},
+                                "rollback": {"cpu_model": "AMD EPYC 7763"}}, ["runner-restarts.json", "runner-rollback.json"])
+        self.assertTrue(by["stress"]["summary"].endswith(" Processor of this result: AMD EPYC 9V45, 4 vCPU."), by["stress"]["summary"])
+        self.assertTrue(by["restarts"]["summary"].endswith(" Processor of this result: Intel Xeon 6975P-C, 4 vCPU."), by["restarts"]["summary"])
+        self.assertTrue(by["rollback"]["summary"].endswith(" Processor of this result: AMD EPYC 7763."), by["rollback"]["summary"])
+        self.assertIn("ambit-proven-0.9.0-runner-restarts.json", files)
+        self.assertIn("ambit-proven-0.9.0-runner-rollback.json", files)
+
+    def test_a_result_without_a_machine_and_a_run_without_the_runner_files(self):
+        for machine in (None, "x", {}, {"cpu_model": ""}):
+            by, files = self.build({"stress": machine, "restarts": machine, "rollback": machine}, [])
+            for suite in ("stress", "restarts", "rollback"):
+                self.assertNotIn("Processor of this result", by[suite]["summary"], (suite, machine))
+            self.assertEqual([f for f in files if "runner-" in f], [])
+
+
 class Command(unittest.TestCase):
     def test_the_command_writes_the_report_and_copies_the_raw_files(self):
         with tempfile.TemporaryDirectory() as d:

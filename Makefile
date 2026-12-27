@@ -2,7 +2,7 @@ NS ?= ambit-system
 CONTROLLER_GEN_VERSION ?= v0.22.0
 GATEWAY_API_VERSION ?= v1.7.1
 AGENTGATEWAY_VERSION ?= v1.8.1
-TOOLHIVE_VERSION ?= 0.81.0
+TOOLHIVE_VERSION ?= 0.82.0
 ARGOCD_CHART_VERSION ?= 10.9.4
 # API server and etcd binaries for the integration tests (controller-runtime envtest).
 ENVTEST_K8S_VERSION ?= 1.37.0
@@ -102,7 +102,8 @@ ci-scripts-test:
 	@set -e; \
 	if ! ls charts/ambit/charts/*.tgz >/dev/null 2>&1; then $(MAKE) deps; fi; \
 	for t in .github/scripts/*_test.sh test/*_test.sh hack/precheck_test.sh hack/queue-pr_test.sh hack/wait-pr_test.sh; do echo "== $$t"; "$$t"; done; \
-	echo "== test/oauthtest/refusal_test.py"; python3 test/oauthtest/refusal_test.py
+	echo "== test/oauthtest/refusal_test.py"; python3 test/oauthtest/refusal_test.py; \
+	echo "== test/oauthtest/person_test.py"; python3 test/oauthtest/person_test.py
 
 envtest-assets:
 	@go run $(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path

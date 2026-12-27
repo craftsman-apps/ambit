@@ -270,6 +270,51 @@ and in your own time. A limit for each person has one line per person who used s
   days) after its last counter ends. `BGREWRITEAOF` by hand removes it at once ([Offboarding](offboarding.md#stored-usage-data-of-the-person)).
   The console never sends it to an external Valkey.
 
+## Your own budget
+
+Every signed-in person can read their own budget with `GET /api/me/budget` and a console session; a person who is not an
+admin also sees the **Your budget** card on the Overview under **What you can use**. The person and the groups come from
+the session only: no parameter, header or body can name another person or group. The answer lists each effective Budget of
+one of the person's groups (from the last sign-in; a group removed at the identity provider shows until the next
+sign-in).
+
+- For each **person** limit: the window (`minute`, `day`, `week` or `month`), the kind (`dollars` or `requests`), the
+  limit, the person's own use, the percent and when it starts again. Dollar amounts are estimates.
+- For each **group** limit: the window, the kind, when it starts again and one state: `available` (below 80% of the
+  limit), `almost used` (80% or more) or `reached` (100% or more). The answer and the page do not show the group's limit,
+  use or percent: in a small group they would show what another person used.
+- No other person's name, email or use is in the answer. A Budget that the gateway does not enforce (`enforced: false`) is
+  shown as **Not enforced**, without the reason; the counters of a Budget that is not enforced are not read.
+- When the counter store cannot be read, `countsMissing` is true and the use is unknown: the answer omits `used`,
+  `percent` and `state`, and the page shows **Use is not known**, never 0. The same holds for a window in which an earlier
+  holder of the address used the counter, and for a counter key that could belong to another group or person (below).
+- No Budget applies to the person: `budgets` is empty and the card says so in one line.
+- When the counter store was emptied inside a window, a limit carries `countedSince` and the page says **Counted since**
+  the time, as on the [Budgets page](#the-budgets-page).
+
+A person can work out the group's limit from their own calls between "almost used" and "reached" if nobody else calls in that time, and in a group of two they can also work out the use of the other person.
+
+The counter keys are read by exact key (one `MGET`, no `SCAN`): the key of a person limit carries the session's address.
+The values are the same counters that the gateway checks, so they show what a refusal is based on; answers that are still
+running are charged after they end and are not in the count until then.
+
+**Calls of agents.** Calls of an agent that acts for a person (person mode) count as that person's own use, for person
+and group limits: the agent's key is made for its owner's address and groups. Calls of an agent that acts as itself
+(itself mode) count as its service account `<name>@svc.ambit.internal`, not as its owner. Agents have no budget count of
+their own.
+
+**Key safety (#1259).** A counter key joins its parts with `_`, and a group name may contain `_` and other characters that
+an email address also has. So one key string can belong to two parts: for example the whole-group key of a group
+`eng_spend_week_user_ops` is the same string as the key of a person named `ops` in group `eng`. The key format is
+unchanged, so a running count stays across the upgrade. Instead:
+
+- `GET /api/me/budget` trusts a key only when no other enforced limit of any effective Budget can write the same string;
+  otherwise it reports that limit's use as unknown. A count that a deleted Budget with such a name left in the same
+  window is shown, because the gateway enforces it.
+- The admin Budgets page gives a key first to the limits of enforced Budgets (a real limit before the four daily patterns
+  read for display), and among them to the group with the longest name; when two enforced limits write the same key in
+  the store, both show the use as not known.
+
 ## Service accounts
 
 A [service account](service-accounts.md) counts as one person of its group: the `user*` limits give it its own

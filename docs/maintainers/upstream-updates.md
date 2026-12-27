@@ -44,6 +44,21 @@ and the date of the first upstream release that contains the fix (day 0).
 While no fixed upstream release is published, it says "waiting on upstream
 since <date>", the day the advisory was published.
 
+Some projects publish an advisory only on their own GitHub page, and the global
+databases get it later or never. So the script also reads the advisories of the
+project of every direct Go module in `go.mod`: one `gh api` call per project,
+and its releases only when an advisory is for the pinned version. A module with
+such an advisory gets a row. The others are listed under the table: "no advisory
+for the pinned version", or "not read" with the reason. "Not read" is never "no
+advisory": `golang.org/x/*` publishes in the Go vulnerability database
+(`govulncheck` in CI reads it), the `k8s.io` client modules are copies of
+`kubernetes/kubernetes`, and a module behind a new vanity path needs an entry in
+`GO_VANITY_REPOS` (a test fails until it has one).
+
+"Please look" means that the script cannot decide: the fixed version in the
+advisory is unclear, our pin is not a version number, or no GitHub release has
+the fixed version. A maintainer reads the advisory. It never counts as fixed.
+
 The workflow `.github/workflows/versions.yml` runs the script every day and
 keeps one GitHub issue, "Versions table and upstream security fixes", up to
 date with the table. The issue shows for each fix the number of days since day

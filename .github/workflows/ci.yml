@@ -171,6 +171,7 @@ jobs:
           python3 -I hack/attack-report_test.py
           python3 -I hack/attack-count_test.py
           python3 test/oauthtest/refusal_test.py
+          python3 test/oauthtest/person_test.py
       - name: The Ambit Proven report generator joins recorded results, marks a missing input "not run" and a failed check failed
         run: python3 -I hack/proven-report_test.py
       - name: The load and reliability report writers, parsers, retry and restart flows and stress stop rule pass their tests
@@ -278,7 +279,7 @@ jobs:
     # may connect from any address: this container lives only for this job.
     services:
       clickhouse:
-        image: clickhouse/clickhouse-server:26.3.83.10@sha256:14fd78f6c843ad07e4c889829590e0ce4f9f9cf29ddb92d74452d5d2450e0e91
+        image: clickhouse/clickhouse-server:26.3.84.3@sha256:cc22f0708c1dd15ba2f43bcda44d4fd5de40ad2d3fa1a2237d387eb31307ed8c
         env: { CLICKHOUSE_SKIP_USER_SETUP: "1" }
         ports: ["8123:8123"]
         options: >-

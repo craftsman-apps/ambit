@@ -28,7 +28,7 @@ while IFS= read -r f; do
     # Unrelated to every job here.
     docs/* | site/* | *.md | .gitignore | .bestpractices.json | .github/dependabot.yml) ;;
     .github/workflows/site.yml | .github/workflows/release.yml | .github/workflows/release-build.yml | .github/workflows/codeql.yml) ;;
-    .github/workflows/release-proof.yml) ;;  # the release run (AP8): it runs only by hand and before a release tag
+    .github/workflows/release-proof.yml | .github/actions/proof-setup/*) ;;  # the release run (AP8): it runs only by hand and before a release tag
     .github/scripts/proof-*) ;;  # release-proof.yml and release.yml use them; their tests run in changes-test
     .github/workflows/presets-contract.yml | .github/workflows/ci-cache.yml | .github/workflows/winget-first.yml) ;;
     .github/workflows/versions.yml | .github/workflows/scorecard.yml) ;;

@@ -22,6 +22,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/apprecord"
 	"github.com/craftsman-apps/ambit/internal/controller"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,6 +34,7 @@ const (
 	requestedByKey = apprecord.AnnRequestedBy
 	approvedByKey  = apprecord.AnnApprovedBy
 	requestKey     = apprecord.AnnRequest
+	requestUIDKey  = apprecord.AnnRequestUID
 	addedByKey     = apprecord.AnnAddedBy
 )
 
@@ -84,6 +86,7 @@ type ServerView struct {
 }
 
 type RequestView struct {
+	UID         string     `json:"uid"`
 	Name        string     `json:"name"`
 	ServerName  string     `json:"serverName"`
 	DisplayName string     `json:"displayName"`
@@ -175,6 +178,9 @@ func plainHTTPOK(rawURL string) bool {
 
 type DecisionInput struct {
 	Comment string `json:"comment"`
+	// UID is the UID of the request that the page showed (RequestView.UID). Approve and deny require it: a request
+	// replaced by another object with the same name is refused instead of deciding on the new one (#1247).
+	UID string `json:"uid,omitempty"`
 }
 
 // MyAccess is what the signed-in user may use, so a denied user can see why (journey U3).
@@ -550,7 +556,7 @@ func inRepoAddMessage(repository, name, orElse string) string {
 }
 
 func requestView(q v1.ServerRequest) RequestView {
-	v := RequestView{Name: q.Name, ServerName: q.Spec.ServerName, DisplayName: q.Spec.Server.DisplayName, Image: q.Spec.Server.Image,
+	v := RequestView{UID: string(q.UID), Name: q.Name, ServerName: q.Spec.ServerName, DisplayName: q.Spec.Server.DisplayName, Image: q.Spec.Server.Image,
 		URL: apprecord.HideUserInfo(q.Spec.Server.URL), Connection: q.Spec.Server.Connection,
 		Transport: q.Spec.Server.Transport, Reason: q.Spec.Reason, RequestedBy: q.Spec.RequestedBy, RequestedAt: q.CreationTimestamp.Time,
 		Decision: q.Status.Decision, DecidedBy: q.Status.DecidedBy, Comment: q.Status.Comment, PullRequest: q.Status.PullRequest}
@@ -804,51 +810,82 @@ func (c *Catalog) withdrawLoser(r *http.Request, q *v1.ServerRequest) {
 	}
 }
 
-// pending loads a request that still waits for a decision by someone other than the requester.
-// A refused attempt is recorded as refused (approve-refused or deny-refused).
-func (c *Catalog) pending(w http.ResponseWriter, r *http.Request, s Session, refused string) (*v1.ServerRequest, bool) {
-	q, ok := c.waiting(w, r, s, refused)
-	if !ok {
+// pending loads a request that still waits for a decision by someone other than the requester, for the object with
+// the UID that the page showed. A refused attempt is recorded as refused (approve-refused or deny-refused).
+func (c *Catalog) pending(w http.ResponseWriter, r *http.Request, s Session, refused, uid string) (*v1.ServerRequest, bool) {
+	if uid == "" {
+		c.recordApp(r.Context(), AppEvent{Action: refused, Actor: s.Email, Role: s.Role, Request: r.PathValue("name"), Reason: "no uid"}, nil)
+		writeErr(w, http.StatusBadRequest, "This page is out of date: it did not send the UID of the request. Reload the page, read the request and decide again.")
+		return nil, false
+	}
+	var q v1.ServerRequest
+	if !c.loadRequest(w, r, s, refused, &q) {
+		return nil, false
+	}
+	// The page showed this request object. Compare its UID before followPR or any state check: a replacement object
+	// with the same name is not this request, and must not be touched.
+	if string(q.UID) != uid {
+		c.recordApp(r.Context(), requestEvent(refused, s, &q, "request replaced"), &q)
+		writeErr(w, http.StatusConflict, "This request was replaced after you opened the page. Reload the page, read the new request and decide again.")
+		return nil, false
+	}
+	if !c.stillWaiting(w, r, s, &q, refused) {
 		return nil, false
 	}
 	// Separation of duties: nobody approves their own request, admins included.
 	if strings.EqualFold(q.Spec.RequestedBy, s.Email) {
-		c.recordApp(r.Context(), requestEvent(refused, s, q, "own request"), q)
+		c.recordApp(r.Context(), requestEvent(refused, s, &q, "own request"), &q)
 		writeErr(w, http.StatusForbidden, "you made this request, so another approver must decide on it")
 		return nil, false
 	}
-	return q, true
+	return &q, true
 }
 
 // waiting loads a request that still waits for a decision, whoever asks; the refusals are recorded as refused.
 func (c *Catalog) waiting(w http.ResponseWriter, r *http.Request, s Session, refused string) (*v1.ServerRequest, bool) {
 	var q v1.ServerRequest
-	if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, &q); err != nil {
+	if !c.loadRequest(w, r, s, refused, &q) {
+		return nil, false
+	}
+	if !c.stillWaiting(w, r, s, &q, refused) {
+		return nil, false
+	}
+	return &q, true
+}
+
+// loadRequest reads the request named in the path into q and answers 404 or 500 when it cannot.
+func (c *Catalog) loadRequest(w http.ResponseWriter, r *http.Request, s Session, refused string, q *v1.ServerRequest) bool {
+	if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, q); err != nil {
 		if apierrors.IsNotFound(err) {
 			c.recordApp(r.Context(), AppEvent{Action: refused, Actor: s.Email, Role: s.Role, Request: r.PathValue("name"), Reason: "no such request"}, nil)
 			writeErr(w, http.StatusNotFound, "no server request named "+r.PathValue("name"))
 		} else {
 			serverErr(w, err)
 		}
-		return nil, false
+		return false
 	}
-	state, _ := c.followPR(r.Context(), &q)
+	return true
+}
+
+// stillWaiting checks that request q has no open pull request, no decision and no active claim; the refusals are recorded.
+func (c *Catalog) stillWaiting(w http.ResponseWriter, r *http.Request, s Session, q *v1.ServerRequest, refused string) bool {
+	state, _ := c.followPR(r.Context(), q)
 	if state != "" {
-		c.recordApp(r.Context(), requestEvent(refused, s, &q, "the pull request is still open"), &q)
+		c.recordApp(r.Context(), requestEvent(refused, s, q, "the pull request is still open"), q)
 		writeErr(w, http.StatusConflict, fmt.Sprintf("this request's pull request is still open (%s): approve or deny only after it is merged or closed", q.Status.PullRequest))
-		return nil, false
+		return false
 	}
 	if q.Status.Decision != "" {
-		c.recordApp(r.Context(), requestEvent(refused, s, &q, "already "+strings.ToLower(q.Status.Decision)), &q)
+		c.recordApp(r.Context(), requestEvent(refused, s, q, "already "+strings.ToLower(q.Status.Decision)), q)
 		writeErr(w, http.StatusConflict, fmt.Sprintf("this request was already %s by %s", strings.ToLower(q.Status.Decision), q.Status.DecidedBy))
-		return nil, false
+		return false
 	}
-	if by := claimedBy(&q); by != "" {
-		c.recordApp(r.Context(), requestEvent(refused, s, &q, "being approved by "+by), &q)
+	if by := claimedBy(q); by != "" {
+		c.recordApp(r.Context(), requestEvent(refused, s, q, "being approved by "+by), q)
 		writeErr(w, http.StatusConflict, "this request is being approved by "+by+" right now; reload in a moment")
-		return nil, false
+		return false
 	}
-	return &q, true
+	return true
 }
 
 // requestEvent is an event about request q. For a refused action, detail is the reason; otherwise it is the comment.
@@ -927,26 +964,44 @@ func (c *Catalog) claim(w http.ResponseWriter, r *http.Request, s Session, q *v1
 	}, true
 }
 
-// ownServer says whether the Server srv exists and was made for request q. A lookup that fails is an error: nothing is known.
+// ownServer says whether the Server srv exists, and whether it was made for request q: same request name and same
+// request UID. A Server without the UID annotation was made by 0.10.0 or older: it is q's only when also its whole spec
+// and the annotations that name the requester are the ones of srv, which this approval would write.
+// A lookup that fails is an error: nothing is known.
 // Not the request's context: a client that left must not decide the question by leaving.
-func (c *Catalog) ownServer(ctx context.Context, srv *v1.Server, q *v1.ServerRequest) (bool, error) {
+func (c *Catalog) ownServer(ctx context.Context, srv *v1.Server, q *v1.ServerRequest) (found, ours bool, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	var existing v1.Server
 	if err := c.Client.Get(ctx, client.ObjectKeyFromObject(srv), &existing); err != nil {
 		if apierrors.IsNotFound(err) {
-			return false, nil
+			return false, false, nil
 		}
-		return false, err
+		return false, false, err
 	}
-	return existing.Annotations[requestKey] == q.Name, nil
+	if existing.Annotations[requestKey] != q.Name {
+		return true, false, nil
+	}
+	if uid, ok := existing.Annotations[requestUIDKey]; ok {
+		return true, uid == string(q.UID), nil
+	}
+	return true, equality.Semantic.DeepEqual(existing.Spec, srv.Spec) &&
+		existing.Annotations[requestedByKey] == srv.Annotations[requestedByKey] &&
+		existing.Annotations[addedByKey] == srv.Annotations[addedByKey], nil
 }
 
-// findProposal looks for the open pull request that adds the Server name, for an approval whose answer was lost.
-func (c *Catalog) findProposal(ctx context.Context, name, by string) (*PullRequest, error) {
+// findProposal looks for the open pull request that adds the Server name for request UID, for an approval whose answer
+// was lost.
+func (c *Catalog) findProposal(ctx context.Context, name, by, uid string) (*PullRequest, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
-	return c.GitOps.FindProposed(ctx, "add", "Server", name, by)
+	return c.GitOps.FindProposed(ctx, "add", "Server", name, by, uid)
+}
+
+// refuseOtherServer answers 409 when a Server of the request's server name exists but was not made for this request.
+func (c *Catalog) refuseOtherServer(w http.ResponseWriter, r *http.Request, s Session, q *v1.ServerRequest) {
+	c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "a server with this name already exists for another request"), q)
+	writeErr(w, http.StatusConflict, fmt.Sprintf("a server named %q already exists for another request; deny this request", q.Spec.ServerName))
 }
 
 // decide records the decision on the request. The request's status can change only once (CRD rule),
@@ -995,7 +1050,7 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("The comment is too long: at most 2000 characters (you typed %d).", n))
 		return
 	}
-	q, ok := c.pending(w, r, s, AppApproveRefused)
+	q, ok := c.pending(w, r, s, AppApproveRefused, in.UID)
 	if !ok {
 		return
 	}
@@ -1021,7 +1076,7 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 	}
 	srv := &v1.Server{
 		ObjectMeta: metav1.ObjectMeta{Name: q.Spec.ServerName, Namespace: c.Namespace, Annotations: map[string]string{
-			requestedByKey: q.Spec.RequestedBy, approvedByKey: s.Email, requestKey: q.Name}},
+			requestedByKey: q.Spec.RequestedBy, approvedByKey: s.Email, requestKey: q.Name, requestUIDKey: string(q.UID)}},
 		Spec: q.Spec.Server,
 	}
 	// The public front door and the temporary folder are an admin's decisions, never part of what a person asked for: a
@@ -1054,12 +1109,17 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 		if !ok {
 			return
 		}
-		pr, err := c.GitOps.Propose(r.Context(), "add", "Server", "servers", srv.Name, s.Email, manifest)
+		pr, err := c.GitOps.ProposeForRequest(r.Context(), "add", "Server", "servers", srv.Name, s.Email, string(q.UID), manifest)
 		var invalid *InvalidChange
 		if err != nil && !errors.Is(err, ErrAlreadyInRepo) && !errors.Is(err, ErrNameRace) && !errors.As(err, &invalid) {
 			// The pull request may be committed although the answer was lost: look for it before the claim is released (#526).
-			found, ferr := c.findProposal(r.Context(), srv.Name, s.Email)
+			found, ferr := c.findProposal(r.Context(), srv.Name, s.Email, string(q.UID))
 			switch {
+			case errors.Is(ferr, ErrProposalForOtherRequest):
+				release()
+				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "another pull request adds this server for another request"), q)
+				writeErr(w, http.StatusConflict, "Another pull request in "+c.GitOps.Repository+" already adds "+srv.Name+" for another request. Wait for it to be merged or closed, then approve again, or deny this request.")
+				return
 			case ferr != nil:
 				// Not known whether it exists: the claim stays and ends by itself, so no deny can succeed beside a pull request.
 				writeErr(w, http.StatusBadGateway, "could not tell whether the pull request in "+c.GitOps.Repository+" was opened ("+err.Error()+"); this request stays claimed for up to "+claimTTL.String()+" and then waits again")
@@ -1108,30 +1168,34 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 	if err := c.Client.Create(r.Context(), srv); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
 			// The Server may be written although the answer was lost: look it up before the claim is released (#526).
-			ours, lerr := c.ownServer(r.Context(), srv, q)
+			found, ours, lerr := c.ownServer(r.Context(), srv, q)
 			if lerr != nil {
 				// Not known whether it exists: the claim stays and ends by itself, so no deny can succeed beside the Server.
 				writeErr(w, http.StatusBadGateway, "could not tell whether the server was created ("+err.Error()+"); this request stays claimed for up to "+claimTTL.String()+" and then waits again")
 				return
 			}
-			if !ours {
+			if !found {
 				release()
 				apiErr(w, err)
+				return
+			}
+			if !ours {
+				release()
+				c.refuseOtherServer(w, r, s, q)
 				return
 			}
 			slog.Warn("the answer to the create of a server was lost, but the server exists; the approval goes on", "request", q.Name, "server", srv.Name, "err", err)
 		} else {
 			// A retry after the status update failed finds its own Server; anything else is a real clash. A Server that cannot be
 			// read is not known to be a clash: the claim stays.
-			ours, lerr := c.ownServer(r.Context(), srv, q)
+			found, ours, lerr := c.ownServer(r.Context(), srv, q)
 			if lerr != nil {
 				writeErr(w, http.StatusBadGateway, "could not read the server that exists under this name ("+lerr.Error()+"); this request stays claimed for up to "+claimTTL.String()+" and then waits again")
 				return
 			}
-			if !ours {
+			if !found || !ours {
 				release()
-				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "a server with this name already exists"), q)
-				writeErr(w, http.StatusConflict, fmt.Sprintf("a server named %q already exists; deny this request", q.Spec.ServerName))
+				c.refuseOtherServer(w, r, s, q)
 				return
 			}
 		}
@@ -1268,7 +1332,7 @@ func (c *Catalog) denyRequest(w http.ResponseWriter, r *http.Request, s Session)
 	if !decodeInto(w, r, &in) {
 		return
 	}
-	q, ok := c.pending(w, r, s, AppDenyRefused)
+	q, ok := c.pending(w, r, s, AppDenyRefused, in.UID)
 	if !ok {
 		return
 	}

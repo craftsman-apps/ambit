@@ -264,18 +264,10 @@ func (k *CaptureKeys) MarkErasedPeriod(ctx context.Context, subjectHash string, 
 	})
 }
 
-// ErasedMarkScopes returns every erased mark with its periods (nil when the mark has no periods and applies to the whole
-// address, as a mark of an older console or of an erasure with no person record does).
-func (k *CaptureKeys) ErasedMarkScopes(ctx context.Context) (map[string][]erasePeriod, error) {
-	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
+// erasedMarks parses the erased marks of the pubkeys ConfigMap data.
+func erasedMarks(data map[string]string) (map[string][]erasePeriod, error) {
 	out := map[string][]erasePeriod{}
-	for key, v := range cm.Data {
+	for key, v := range data {
 		h, ok := strings.CutPrefix(key, "erased.")
 		if !ok || h == "" {
 			continue
@@ -299,6 +291,19 @@ func (k *CaptureKeys) ErasedMarkScopes(ctx context.Context) (map[string][]eraseP
 		out[h] = ps
 	}
 	return out, nil
+}
+
+// ErasedMarkScopes returns every erased mark with its periods (nil when the mark has no periods and applies to the whole
+// address, as a mark of an older console or of an erasure with no person record does).
+func (k *CaptureKeys) ErasedMarkScopes(ctx context.Context) (map[string][]erasePeriod, error) {
+	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return erasedMarks(cm.Data)
 }
 
 // ErasedFilter returns a function that says whether an email address is a person who was erased from capture (it has an erased mark). The

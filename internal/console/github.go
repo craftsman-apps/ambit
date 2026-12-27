@@ -39,11 +39,12 @@ type GitHub struct {
 
 // PullRequest is what the console shows after proposing a change.
 type PullRequest struct {
-	Number int    `json:"number"`
-	URL    string `json:"url"`
-	Title  string `json:"title"`
-	Branch string `json:"branch"`
-	Author string `json:"author,omitempty"`
+	Number     int    `json:"number"`
+	URL        string `json:"url"`
+	Title      string `json:"title"`
+	Branch     string `json:"branch"`
+	Author     string `json:"author,omitempty"`
+	RequestUID string `json:"requestUID,omitempty"`
 }
 
 // ParseAppKey reads the App's PEM private key (PKCS#1, as GitHub issues it, or PKCS#8).
@@ -444,7 +445,7 @@ func (g *GitHub) OpenPullRequests(ctx context.Context) ([]PullRequest, error) {
 			// A pull request from a fork can have any branch name: only a branch of this repository is the console's. The
 			// repositories are compared by their IDs, which a rename of the configuration repository does not change.
 			if strings.HasPrefix(p.Head.Ref, branchPrefix) && p.Head.Repo != nil && p.Base.Repo != nil && p.Head.Repo.ID != 0 && p.Head.Repo.ID == p.Base.Repo.ID {
-				out = append(out, PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body)})
+				out = append(out, PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body), RequestUID: requestUIDFromBody(p.Body)})
 			}
 		}
 		if len(prs) < 100 {
@@ -502,7 +503,7 @@ func (g *GitHub) PullRequestState(ctx context.Context, number int) (PullRequestS
 	if p.Head.Repo == nil || p.Base.Repo == nil || p.Head.Repo.ID == 0 || p.Head.Repo.ID != p.Base.Repo.ID { // the console never opens one from a fork
 		p.Head.Ref = ""
 	}
-	st := PullRequestState{PullRequest: PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body)},
+	st := PullRequestState{PullRequest: PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body), RequestUID: requestUIDFromBody(p.Body)},
 		Merged: p.Merged, Closed: p.State == "closed" && !p.Merged}
 	if p.Merged {
 		st.MergeCommit, st.MergedAt = p.MergeCommitSHA, p.MergedAt
@@ -527,6 +528,19 @@ const branchPrefix = "ambit/"
 func requestedBy(body string) string {
 	for _, line := range strings.Split(body, "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "Requested by "); ok && len(strings.Fields(v)) > 0 {
+			return strings.Fields(v)[0]
+		}
+	}
+	return ""
+}
+
+// requestUIDFromBody reads the "Request UID" line that an approval's pull request body carries, above its YAML block.
+func requestUIDFromBody(body string) string {
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "```") {
+			break // the manifest starts here, and its text is what the requester wrote
+		}
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "Request UID: "); ok && len(strings.Fields(v)) > 0 {
 			return strings.Fields(v)[0]
 		}
 	}

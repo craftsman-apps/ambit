@@ -45,11 +45,12 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 - [Performance](https://ambitproject.dev/docs/performance): time added by the gateway, measured on a test cluster, with the method to repeat it.
 - [Command line](https://ambitproject.dev/docs/cli): every ambit command.
 - [Upgrading](https://ambitproject.dev/docs/upgrading): what to do for each release.
+- [MCP versions, sessions and server restarts](https://ambitproject.dev/docs/mcp-protocol): the MCP versions Ambit speaks, what ends an open session, and what happens when an MCP server restarts.
 
 ## Explainers
 
 - [FAQ](https://ambitproject.dev/faq): short answers; Ambit is alpha and each answer says what is experimental or measured on a test cluster.
-- [What is an MCP gateway?](https://ambitproject.dev/docs/mcp-gateway): what an MCP gateway does, how it differs from an API gateway and an LLM gateway, and 10 questions to ask, ours included; each answer gives its condition.
+- [What is an MCP gateway?](https://ambitproject.dev/docs/mcp-gateway): what an MCP gateway does, how it differs from an MCP server, an API gateway and an LLM gateway, what it does not protect against, and 10 questions to ask, ours included; each answer gives its condition.
 
 ## Comparisons
 

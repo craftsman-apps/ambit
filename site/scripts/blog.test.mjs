@@ -186,7 +186,7 @@ test('every release post has the tag release, a version in the front matter that
     const page = pages.find((x) => x.version === p.release_version);
     assert.ok(page, `no release page for ${p.release_version}`);
     assert.ok(page.content.includes(`Read the release post: [${p.title}](${p.permalink})`), `${p.file}: release page does not link to the post`);
-    assert.ok(page.content.includes(`description: ${JSON.stringify(p.description)}`), `${p.file}: release page does not use the post description`);
+    assert.ok(!page.content.includes(`description: ${JSON.stringify(p.description)}`), `${p.file}: release page repeats the post description`);
     assert.ok(!page.content.includes('## Ambit '), `${p.file}: release page repeats the post heading`);
   }
 });

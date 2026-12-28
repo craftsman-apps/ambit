@@ -245,7 +245,7 @@ When the filter of the list comes from a card, the page shows a line with the ch
 
 ![The cards on a phone, 390 pixels wide.](assets/console/sessions-cards-phone.png)
 
-**Not in 0.8.0:** the **Tool health table on each MCP server page**. It comes in a 0.8.x patch.
+The **Tool health table on each MCP server page** is not built yet.
 
 ### The replay
 

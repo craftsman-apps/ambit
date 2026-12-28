@@ -1,9 +1,12 @@
 ---
-title: Connect your coding agents
+title: "Connect Claude Code, Cursor and Codex to an AI gateway"
+sidebar_label: Connect your coding agents
 description: Point Claude Code, Cursor, Codex, opencode and other agents that use the OpenAI or Anthropic API at Ambit with a personal key. Calls are checked and counted.
 ---
 
 # Connect your coding agents
+
+Each person's coding agent uses the company's models through one address with a personal key, not a provider key. For Claude Code, run `ambit connect claude-code --url <LLM address>`; other tools have their own command or steps below.
 
 Works with Claude Code, Cursor, Codex, opencode, Hermes Agent, Kilo Code, pi and any agent that speaks the OpenAI or Anthropic API.
 

@@ -83,8 +83,8 @@ export function postOf(version, posts = readReleasePosts(postsDir)) {
 
 // The description of a release page, for search results: the first sentences of the paragraph that starts with
 // "Ambit <version>" (the changelog section when there is no release post), up to 155 characters. A section
-// without such a paragraph gets a fixed sentence. Markdown marks are removed. A release post's own description is
-// used when the post text is not on the page (see releasePages).
+// without such a paragraph gets a fixed sentence. Markdown marks are removed. A release with a post gets a fixed
+// sentence of its own, so that the page and the post do not have the same description (see releasePages).
 const stripMarks = (s) => s.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[`*]/g, '').replace(/\s+/g, ' ').trim();
 export function describeRelease(text, version, date) {
   const block = text.split(/\n\s*\n/).map((b) => b.trim()).find((b) => b.startsWith(`Ambit ${version} `));
@@ -115,7 +115,7 @@ export function releasePages(md, posts = readReleasePosts(postsDir), summaries =
     const stamp = new Date(Date.parse(`${date}T12:00:00Z`) - index * 1000).toISOString();
     const post = releasePost(version, posts);
     const postLine = postOf(version, posts);
-    const description = JSON.stringify(post ? post.description : describeRelease(text, version, date));
+    const description = JSON.stringify(post ? `Release notes of Ambit ${version}: changes, fixes and what to do when you upgrade.` : describeRelease(text, version, date));
     const notes = rewriteLinks(text.trim());
     const summary = summaries[version];
     const body = summary

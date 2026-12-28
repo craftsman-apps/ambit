@@ -111,7 +111,7 @@ curl -s -b "$COOKIES" "$CONSOLE/api/sessions/tool-health?period=7d&top=5"
 curl -s -b "$COOKIES" "$CONSOLE/api/sessions/most-refused?from=2026-12-01&to=2026-12-08"
 ```
 
-**Not in 0.8.0.** The **Tool health table on each MCP server page** is not built. It comes in a 0.8.x patch. Until then, the card on the Sessions page can be narrowed to one server with the `server` filter of the endpoint.
+The **Tool health table on each MCP server page** is not built yet. Until then, the card on the Sessions page can be narrowed to one server with the `server` filter of the endpoint.
 
 ## `GET /api/usage` is deprecated
 

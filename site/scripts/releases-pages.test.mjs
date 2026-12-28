@@ -53,7 +53,7 @@ test('stale files in the output folder are removed', () => {
   assert.ok(!existsSync(join(dir, 'v9.9.9.md')));
 });
 
-test('the 0.7.0 release post is linked from its page with the post description, and only there', () => {
+test('the 0.7.0 release post is linked from its page without repeating the post description', () => {
   const pages = releasePages(real);
   const [p070, p060] = [pages.find((p) => p.version === '0.7.0'), pages.find((p) => p.version === '0.6.0')];
   const body = p070.content.split('---\n\n').slice(1).join('---\n\n');
@@ -63,7 +63,7 @@ test('the 0.7.0 release post is linked from its page with the post description, 
   assert.ok(!body.includes('## What is new\n\n1. **A new console**'), 'the release page must not repeat the post text');
   assert.ok(!p060.content.includes('what changes when you upgrade from 0.6.x'));
   assert.ok(!p070.content.includes('r28x-38p2-x8cj'));
-  assert.ok(p070.content.includes('description: "Ambit 0.7.0 rebuilds the console'));
+  assert.ok(p070.content.includes('description: "Release notes of Ambit 0.7.0: changes, fixes and what to do when you upgrade."'));
 });
 
 test('a link to the release post comes from the release_version in the post front matter; drafts are skipped', () => {
@@ -76,7 +76,7 @@ test('a link to the release post comes from the release_version in the post fron
   assert.equal(postOf('9.9.9', posts), '');
   const [page] = releasePages('## 1.2.3 (2026-01-02)\n\nAmbit 1.2.3 is small.\n', posts, {});
   assert.ok(page.content.includes('Read the release post: [Release \\[1.2.3\\]](/blog/ambit-1-2-3)'));
-  assert.ok(page.content.includes('description: "Short."'));
+  assert.ok(page.content.includes('description: "Release notes of Ambit 1.2.3: changes, fixes and what to do when you upgrade."'));
 });
 
 test('markdown link text escapes a backslash before the brackets in a post title', () => {
@@ -95,7 +95,7 @@ test('front matter uses the YAML parser: a folded description works and a draft 
   const [posted, drafted] = releasePages(md, posts, {});
   assert.ok(posted.content.includes('Read the release post: [Fixture with a folded description](/blog/fixture-folded)'));
   const desc = JSON.parse(posted.content.match(/^description: (.+)$/m)[1]);
-  assert.equal(desc.trim(), 'A folded description that wraps over two lines.');
+  assert.equal(desc, 'Release notes of Ambit 9.9.9: changes, fixes and what to do when you upgrade.');
   assert.ok(!drafted.content.includes('Read the release post:'), 'a draft release post must not be linked');
   assert.ok(drafted.content.includes('description: "Ambit 9.9.10 is small."'));
 });

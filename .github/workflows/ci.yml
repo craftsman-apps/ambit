@@ -7,6 +7,8 @@ name: ci
 #    queued pull request(s). Its draft check is empty, so quickstart and e2e run.
 #  - A person can run everything on a pull request branch before the queue: `gh workflow run ci.yml --ref <branch>`
 #    (event workflow_dispatch; there is no base to compare with, so every job runs).
+#  - Only some e2e parts, without the other jobs: `gh workflow run e2e-parts.yml --ref <branch> -f parts="a e"`.
+#    That workflow calls this one with `e2e_only`, so its checks are named "parts / <job>" and count for nothing.
 # Draft pull requests skip quickstart and e2e. Each job runs only when a file it builds or tests changes
 # (.github/scripts/changes.sh; a file no rule names runs everything), so a documentation-only change still gets a green
 # check in seconds: a job skipped by its `if:` reports success. The job `merge-gate` at the end is the one check a
@@ -36,6 +38,11 @@ on:
         required: false
         default: ""
         type: string
+      e2e_only:
+        description: "Only e2e-parts.yml sets this: the e2e parts to run, with `changes` and `image` and no other job. Empty: the full CI."
+        required: false
+        default: ""
+        type: string
 permissions: { contents: read }
 # The group of a call is the commit it tests, so a manual run of ci.yml on the branch that the caller was started on does not cancel it.
 # The merge queue builds a new branch (gh-readonly-queue/main/pr-<n>-<sha>) each time it rebuilds a group, and the run of the old branch
@@ -46,8 +53,10 @@ permissions: { contents: read }
 # (.github/scripts/ci-concurrency_test.sh evaluates this expression.)
 # A cancelled run fails the required checks of its queue entry, so a mistake here fails closed: the entry leaves the queue and is queued again. Do not re-run an old queue run by hand:
 # it would cancel the run of the current entry of the same pull request.
+# A small run (e2e_only) has a group of its own for its branch: it cancels only an older small run, never the CI of a pull request, of the
+# queue, a manual run or the release test of the same commit.
 concurrency:
-  group: ${{ github.event_name == 'merge_group' && format('ci-queue-{0}', github.event.merge_group.head_commit.message || github.event.merge_group.head_ref) || format('ci-{0}', inputs.ref || github.ref) }}
+  group: ${{ github.event_name == 'merge_group' && format('ci-queue-{0}', github.event.merge_group.head_commit.message || github.event.merge_group.head_ref) || inputs.e2e_only && format('ci-parts-{0}', github.ref) || format('ci-{0}', inputs.ref || github.ref) }}
   cancel-in-progress: true
 env:
   # test/lib.sh (package AP6) writes one JSONL record per attack case here; empty on every other event, and then nothing is written.
@@ -77,6 +86,7 @@ jobs:
           BASE: "${{ github.event.pull_request.base.sha }}"
           HEAD: "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}"
           MERGE_GROUP_BASE_REF: "${{ github.event.merge_group.base_ref }}"
+          E2E_ONLY: "${{ inputs.e2e_only }}"  # a small run: only the image and e2e
         # pipefail: a failing changes.sh (or git) fails this step and the job; tee would hide it, and the jobs would be skipped by an empty output
         shell: bash
         run: .github/scripts/changed-files.sh | .github/scripts/changes.sh | tee -a "$GITHUB_OUTPUT"
@@ -84,8 +94,11 @@ jobs:
       - name: Which e2e parts?
         id: parts
         env:
-          PARTS: "${{ github.event_name == 'workflow_dispatch' && inputs.parts || 'all' }}"
+          PARTS: "${{ inputs.e2e_only || github.event_name == 'workflow_dispatch' && inputs.parts || 'all' }}"
+          ONLY: "${{ inputs.e2e_only }}"
         run: |
+          # e2e-parts.sh reads a blank value as "all": a small run must name its parts
+          [ -z "$ONLY" ] || [ -n "${ONLY//[[:space:]]/}" ] || { echo "::error::name at least one e2e part"; exit 1; }
           matrix=$(.github/scripts/e2e-parts.sh "$PARTS")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
@@ -102,6 +115,7 @@ jobs:
 
   # Its own job: a failure here must not skip the jobs that need `changes` (a skipped required job reports success).
   changes-test:
+    if: ${{ !inputs.e2e_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,7 +129,7 @@ jobs:
       - name: actionlint on the workflows of the release path
         run: |
           img=rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
-          docker run --rm -v "$PWD:/repo" -w /repo "$img" -color .github/workflows/release-proof.yml .github/workflows/release.yml .github/workflows/scan.yml
+          docker run --rm -v "$PWD:/repo" -w /repo "$img" -color .github/workflows/release-proof.yml .github/workflows/release.yml .github/workflows/scan.yml .github/workflows/e2e-parts.yml
           docker run --rm -v "$PWD:/repo" -w /repo "$img" -color -ignore 'shellcheck reported issue' .github/workflows/ci.yml
       - name: The release run's plan, runner record, summary, previous-release lookup, artifact download and attack join pass their tests
         run: |
@@ -270,7 +284,7 @@ jobs:
 
   build:
     needs: changes
-    if: needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.build == 'true' && !inputs.e2e_only  # a small run needs `image` only
     runs-on: ubuntu-latest
     # Static binaries (cgo off), as in the `image` job, so both use the same Go cache entries.
     env: { CGO_ENABLED: "0" }
@@ -704,6 +718,7 @@ jobs:
   # macOS is not in this matrix: see cli-unit-macos below.
   cli-unit:
     needs: changes
+    if: ${{ !inputs.e2e_only }}
     strategy:
       fail-fast: false
       matrix: { os: [ubuntu-latest, windows-latest] }
@@ -738,6 +753,7 @@ jobs:
   cli-unit-macos-try1:
     name: cli-unit macos, first try
     needs: changes
+    if: ${{ !inputs.e2e_only }}
     runs-on: ${{ needs.changes.outputs.cli_unit == 'true' && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 30
     env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
@@ -792,7 +808,7 @@ jobs:
   cli-unit-macos:
     name: cli-unit (macos-latest)
     needs: [cli-unit-macos-try1, cli-unit-macos-try2]
-    if: always()
+    if: ${{ always() && !inputs.e2e_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: { contents: read, actions: read }
@@ -1128,7 +1144,7 @@ jobs:
   # part names: skipped, it reports only as "e2e (${{ matrix.part.name }})", and the part names would never arrive.
   merge-gate:
     needs: [changes, scan, changes-test, build, image, cli-helm-interop, cli-unit, cli-unit-macos, cli-local, cli-install, workload-accounts, cli-gitops-init, cli-install-k3s, cli-partial, cli-snapshot, quickstart, e2e]
-    if: always()
+    if: always() && !inputs.e2e_only  # a small run proves nothing for a merge: it has no gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: { contents: read, actions: read }

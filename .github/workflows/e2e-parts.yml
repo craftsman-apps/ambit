@@ -1,0 +1,26 @@
+name: e2e-parts
+# A manual run of only the named e2e parts and what they need (`changes`, `image`), for proof before the merge queue
+# (docs/maintainers/merging.md, "Run the e2e before the queue"):
+#   gh workflow run e2e-parts.yml --ref <branch> -f parts="a e"
+# It calls ci.yml, so every check of this run is named "parts / <job>": none has the name of a required check (merge-gate, build,
+# cli-unit, cli-local, cli-partial), and hack/wait-pr.sh leaves this workflow out. Do not rename the job `parts` to a required name,
+# and do not add another trigger.
+on:
+  workflow_dispatch:
+    inputs:
+      parts:
+        description: 'The e2e parts to run, space-separated, such as "f" or "a e" (listed in .github/scripts/e2e-parts.sh)'
+        required: true
+        type: string
+permissions: { contents: read }
+jobs:
+  parts:
+    # What the jobs of ci.yml ask for, also the ones that are skipped here.
+    permissions: { contents: read, actions: read }
+    uses: ./.github/workflows/ci.yml
+    # No secrets, as in release-proof.yml. If e2e needs OPENROUTER_API_KEY again, declare it under workflow_call in ci.yml and
+    # pass only that one by name.
+    with:
+      ref: ${{ github.sha }}
+      # ci.yml reads an empty value as the full CI: an empty list becomes a blank, which its job `changes` refuses.
+      e2e_only: "${{ inputs.parts || ' ' }}"

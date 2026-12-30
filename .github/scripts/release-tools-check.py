@@ -12,6 +12,8 @@ that the action cannot install fails the pull request. This script keeps the two
     appear in a step of the job changes-test with the same action@commit, the same input and the same value;
   - every step of changes-test that has a version input must be a pin of a release workflow (no step outlives its pin);
   - such a step has no `if:` and no `continue-on-error:`, and neither has the job, so it cannot pass without installing the tool.
+    The job may have the one condition SMALL_RUN: the manual run of e2e-parts.yml skips the whole job (that run has no merge gate),
+    and no pull request, queue or release run sets e2e_only.
     The one exception is a retry: two steps with the same pin, the first with an `id` and `continue-on-error: true`, the second
     with `if: steps.<id>.outcome == 'failure'`, and otherwise the same step;
   - a pinned value is a literal: an expression (${{ ... }}) could mean one version in ci.yml and another in a release workflow;
@@ -31,6 +33,7 @@ import yaml
 
 # a with: input that names a version: version, syft-version, node-version, cosign-release (not go-version-file)
 INPUT = re.compile(r"^(?:[a-z]+-)?version$|^cosign-release$")
+SMALL_RUN = "${{ !inputs.e2e_only }}"
 
 
 def load(path: str) -> dict:
@@ -105,7 +108,7 @@ def main(argv: list[str]) -> int:
         print("release-tools-check: the release workflows pin no tool version: nothing to check", file=sys.stderr)
         return 2
     problems = []
-    if "if" in job or job.get("continue-on-error"):
+    if job.get("if", SMALL_RUN) != SMALL_RUN or job.get("continue-on-error"):
         problems.append(f"FAIL job {argv[2]} has an if: or continue-on-error: ; its tool steps could pass without installing anything")
     for (action, key, value), where in sorted(wanted.items()):
         if (action, key, value) not in have:

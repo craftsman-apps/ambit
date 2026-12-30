@@ -146,7 +146,7 @@ FILES=$(printf '%s\n' internal/guard/guard.go web/src/App.tsx)
 out=$(run); rc=$?
 [ "$rc" = 0 ] && ok "a run where every check passes exits 0" || bad "pass run exit code $rc"
 case $out in *"PASS    0.0 min  go-vet"*"PASS    0.0 min  go-test"*) ok "the summary has PASS, the minutes and the name of each check" ;; *) bad "summary lines: $out" ;; esac
-case $out in *'gh workflow run ci.yml --ref feature -f parts="a ui"'*) ok "the summary has the exact command for the e2e parts" ;; *) bad "e2e command: $out" ;; esac
+case $out in *'gh workflow run e2e-parts.yml --ref feature -f parts="a ui"'*) ok "the summary has the exact command for the e2e parts" ;; *) bad "e2e command: $out" ;; esac
 case $out in *"total 0.0 min, none failed"*) ok "the summary has the total" ;; *) bad "total: $out" ;; esac
 runs=$(wc -l <"$RUNLOG" | tr -d ' ')
 [ "$runs" = 4 ] && ok "only the checks of the plan run (4 for this change)" || bad "ran $runs checks: $(cat "$RUNLOG")"
@@ -162,6 +162,10 @@ case $out in *"the whole output is in "*.log*) ok "the failure names the file wi
 runs=$(wc -l <"$RUNLOG" | tr -d ' ')
 [ "$runs" = 3 ] && ok "a failed check does not stop the other checks" || bad "ran $runs checks"
 rm -rf "$T/internal/FAILME"
+
+FILES=internal/guard/guard.go
+out=$(run)
+case $out in *'run all of them:'*'gh workflow run e2e-parts.yml --ref feature -f parts=all'*) ok "a file no step script names: all parts, with the small run" ;; *) bad "unmapped command: $out" ;; esac
 
 FILES=docs/guide.md
 out=$(run); rc=$?

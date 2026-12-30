@@ -6,6 +6,7 @@
 # Default: wait until the pull request is merged. Use it after `gh pr merge --auto`.
 # --checks: wait only until the pull request's own checks have all finished (green or failed). Green also needs the check
 #   merge-gate of the workflow ci with conclusion SUCCESS: until that check exists and has finished, the wait goes on.
+# The checks of the small manual run (workflow e2e-parts) do not count at all: it is not the pull request's CI. Read its result yourself.
 # A cancelled "cli-unit macos, first try" does not count as failed when, in the same run, the second try and
 # "cli-unit (macos-latest)" are green; while one of those two has not finished, it counts as not finished.
 #
@@ -71,7 +72,7 @@ while :; do
     # The rollup keeps the jobs of old runs (a run cancelled by a newer push, or by "ready for review"): of each
     # workflow only the newest run counts (the run id is in the job link).
     pr=$(jq 'def run: ((.detailsUrl // "") | capture("/runs/(?<id>[0-9]+)").id | tonumber? ) // 0;
-        .statusCheckRollup |= ((map({w: (.workflowName // ""), r: run}) | group_by(.w)
+        .statusCheckRollup |= (map(select(.workflowName != "e2e-parts")) | (map({w: (.workflowName // ""), r: run}) | group_by(.w)
           | map({key: .[0].w, value: (map(.r) | max)}) | from_entries) as $newest
           | map(select(run == $newest[.workflowName // ""])))
         # No macOS runner: the first try is cancelled and the second try replaces it. Judge the first try by the second one

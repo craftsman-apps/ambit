@@ -21,8 +21,9 @@ jobof() { # the job id in a path like .../jobs/1/logs or check-runs/1/annotation
   sed -n 's|.*/jobs/\([0-9]*\)/logs.*|\1|p; s|.*/check-runs/\([0-9]*\)/annotations.*|\1|p' <<<"$1"
 }
 case "$1 $2" in
-  "pr view") echo "$(cat "$T/state" 2>/dev/null || echo OPEN) $(cat "$T/draft" 2>/dev/null || echo false) main $(cat "$T/head")" ;;
-  "pr merge") echo "$*" >>"$T/merges"; echo "! The merge strategy for main is set by the merge queue" ;;
+  "pr view") case " $* " in *statusCheckRollup*) cat "$T/rollup"; exit 0 ;; esac # the real wait script asks for this
+    echo "$(cat "$T/state" 2>/dev/null || echo OPEN) $(cat "$T/draft" 2>/dev/null || echo false) main $(cat "$T/head")" ;;
+  "pr merge") echo "$*" >>"$T/merges"; [ ! -e "$T/rollup" ] || echo '{"state":"MERGED","mergedAt":"2026-12-30T00:00:00Z","statusCheckRollup":[]}' >"$T/rollup"; echo "! The merge strategy for main is set by the merge queue" ;;
   "api --paginate") # the timeline, or the API of runs and jobs (the script's own --jq filter is applied to the canned answer)
     filter=; prev=; for a in "$@"; do [ "$prev" = --jq ] && filter=$a; prev=$a; done
     case $3 in
@@ -222,6 +223,19 @@ set_case $OLD green "3
 touch "$T/second"; echo 2026-12-18T11:00:30Z >"$T/t1"; echo 2026-12-18T11:00:30Z >"$T/t6"
 printf '%s\n' "$GATE ##[error]toomanyrequests: rate limit" >"$T/log.6"
 run "two jobs in the same second" 3 --head $OLD; says "the lower job id is the first" "FIRST ERROR #5: cli-unit (macos-latest): FAIL e2e: a real failure"
+
+# ---- a small run (workflow e2e-parts) is not the pull request's CI; checked with the real wait script
+check_run() { printf '{"name":"%s","workflowName":"%s","status":"COMPLETED","conclusion":"%s","detailsUrl":"https://github.com/o/r/actions/runs/%s/job/1"}' "$@"; }
+rollup() { local IFS=,; echo "{\"state\":\"OPEN\",\"mergedAt\":null,\"statusCheckRollup\":[$*]}" >"$T/rollup"; }
+real() { set_case $OLD green; rollup "$@"; }
+export QUEUE_PR_WAIT=$SELF/wait-pr.sh
+real "$(check_run merge-gate ci SUCCESS 1)" "$(check_run 'parts / e2e (e)' e2e-parts FAILURE 9)"
+run "green CI and a red small run" 0 --head $OLD; [ "$(merges)" = 1 ] && ok "red small run: queued" || bad "red small run: $(merges) merges"
+real "$(check_run 'parts / e2e (e)' e2e-parts SUCCESS 9)"
+run "only a green small run, no CI" 2 --head $OLD; says "no CI: said" "merge-gate is missing"
+real "$(check_run build ci FAILURE 1)" "$(check_run 'parts / e2e (e)' e2e-parts SUCCESS 9)"
+run "red CI and a newer green small run" 2 --head $OLD; says "the red CI is not hidden" "CHECK FAILED #5: build"
+rm -f "$T/rollup"; export QUEUE_PR_WAIT="$T/bin/wait"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

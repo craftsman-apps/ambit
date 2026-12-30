@@ -62,5 +62,93 @@ if [[ $loop == *'if [ "$s" = oauth1 ]; then'*'make test STEPS="$s" || exit 1'*'e
 else
   echo "FAIL ci.yml: oauth1 retry or the retry of the other e2e steps is missing"; fails=$((fails + 1))
 fi
+# The small manual run (.github/workflows/e2e-parts.yml calls ci.yml with e2e_only): it runs `changes`, `image` and the named e2e
+# parts, and nothing else. Every other event runs the same jobs as without it. The `needs`, `if` and expressions are read from
+# the workflows; the job outputs come from changes.sh.
+python3 -I - <<'PY' || fails=$((fails + 1))
+import glob, os, re, subprocess, sys, tempfile
+
+ci = open("../workflows/ci.yml").read()
+fails = 0
+def check(name, cond, detail=""):
+    global fails
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else "  " + str(detail)))
+    fails += 0 if cond else 1
+
+jobs = {}
+for job, body in re.findall(r"(?ms)^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|^  #|\Z)", ci.split("\njobs:\n", 1)[1]):
+    needs = re.search(r"(?m)^    needs: \[?([^\]\n]*)\]?", body)
+    cond = re.search(r"(?m)^    if: (.*)$", body)
+    jobs[job] = ([n.strip() for n in needs.group(1).split(",")] if needs else [], cond.group(1) if cond else "")
+
+def evaluate(expr, ctx):
+    """The part of the expression language that these expressions use; && and || give the deciding operand, as in GitHub."""
+    expr = re.sub(r"^\$\{\{(.*)\}\}$", r"\1", expr.strip().strip('"')).strip()
+    words = {"&&": " and ", "||": " or ", "!": " not ", "always()": "True", "cancelled()": "False"}
+    def word(m):
+        t = m.group(0)
+        if t in words: return words[t]
+        if t[0].isalpha(): return "ctx.get(%r)" % t
+        return t
+    return eval(re.sub(r"'[^']*'|always\(\)|cancelled\(\)|[A-Za-z_][A-Za-z0-9_.\-]*|!=|==|&&|\|\||!", word, expr).strip(), {"ctx": ctx})
+
+def outputs(only, files):
+    env = dict(os.environ, E2E_ONLY=only or "")
+    out = subprocess.run(["./changes.sh"], input="\n".join(files), capture_output=True, text=True, env=env, check=True).stdout
+    return {"needs.changes.outputs." + k: v for k, v in (l.split("=") for l in out.split())}
+
+def ran(ctx, only=None, files=()):
+    ctx = dict(ctx, **outputs(only, files), **{"inputs.e2e_only": only})
+    done = {}
+    def runs(j):
+        if j not in done:
+            needs, cond = jobs[j]
+            ok = [runs(n) for n in needs]
+            status = "always()" in cond or "cancelled()" in cond
+            done[j] = (status or all(ok)) and (not cond or bool(evaluate(cond, ctx)))
+        return done[j]
+    return {j for j in jobs if runs(j)}
+
+every = set(jobs) - {"cli-unit-macos-try2"}  # the second try runs only after a lost macOS runner
+dispatch = {"github.event_name": "workflow_dispatch"}
+pr = {"github.event_name": "pull_request", "vars.MERGE_QUEUE": "true"}
+check("small run: only changes, image and e2e", ran(dispatch, only="e") == {"changes", "image", "e2e"}, sorted(ran(dispatch, only="e")))
+check("small run: the file list of the branch does not add jobs", ran(dispatch, only="e", files=["go.mod"]) == {"changes", "image", "e2e"})
+check("manual run of ci.yml: every job", ran(dispatch) == every, sorted(every ^ ran(dispatch)))
+check("release test (a call without e2e_only): every job", ran(dict(dispatch, **{"inputs.ref": "0123abcd"})) == every)
+check("merge queue run: every job", ran({"github.event_name": "merge_group"}, files=["go.mod"]) == every)
+check("pull request with the queue on: every job but e2e", ran(pr, files=["go.mod"]) == every - {"e2e"}, sorted(every ^ ran(pr, files=["go.mod"])))
+draft = dict(pr, **{"github.event.pull_request.draft": True})
+check("draft pull request: every job but e2e and quickstart", ran(draft, files=["go.mod"]) == every - {"e2e", "quickstart"})
+
+# The step that reads the part names, run as ci.yml runs it.
+step = re.search(r"(?ms)^      - name: Which e2e parts\?\n(.*?)(?=^\n|^  [a-z#])", ci).group(1)
+env_exprs = dict(re.findall(r'(?m)^          ([A-Z]+): "(.*)"$', step))
+script = "\n".join(l[10:] for l in step.split("        run: |\n", 1)[1].splitlines())
+def parts_step(ctx):
+    env = {k: evaluate(v, ctx) or "" for k, v in env_exprs.items()}
+    with tempfile.NamedTemporaryFile("r+") as out:
+        rc = subprocess.run(["bash", "-e", "-c", script], cwd="../..", capture_output=True, env=dict(os.environ, GITHUB_OUTPUT=out.name, **env)).returncode
+        return rc, re.findall(r'"name":"([^"]+)"', out.read())
+small = lambda v: parts_step(dict(dispatch, **{"inputs.e2e_only": v}))
+check("small run: the matrix has the named parts", small("e b") == (0, ["b", "e"]), small("e b"))
+for bad in (" ", "  ", "zz", "e zz", "\n"):
+    check("small run: %r stops the run" % bad, small(bad)[0] != 0, small(bad))
+check("manual run with parts=e: the matrix has e", parts_step(dict(dispatch, **{"inputs.parts": "e"})) == (0, ["e"]))
+check("release test: every part", len(parts_step(dict(dispatch, **{"inputs.ref": "0123abcd"}))[1]) == 12)
+check("merge queue run: every part", len(parts_step({"github.event_name": "merge_group"})[1]) == 12)
+
+# Only e2e-parts.yml switches the small form on, and only a person (or worker) starts it.
+caller = open("../workflows/e2e-parts.yml").read() if os.path.exists("../workflows/e2e-parts.yml") else ""
+on = re.search(r"(?ms)^on:\n(.*?)^(?=\S)", caller)
+check("e2e-parts.yml starts by hand only", on is not None and re.findall(r"(?m)^  (\w+):", on.group(1)) == ["workflow_dispatch"])
+check("e2e-parts.yml calls ci.yml", "uses: ./.github/workflows/ci.yml" in caller)
+only = re.search(r'(?m)^      e2e_only: "(.*)"$', caller)
+value = lambda v: evaluate(only.group(1), {"inputs.parts": v}) if only else None
+check("e2e-parts.yml passes the parts, and a blank for an empty value (never the empty value of a full run)", value("a e") == "a e" and value("") == " " and value(None) == " ", (value("a e"), value("")))
+users = sorted(os.path.basename(f) for f in glob.glob("../workflows/*.yml") if re.search(r"(?m)^\s+e2e_only:", open(f).read()))
+check("no other workflow passes e2e_only (ci.yml declares it)", users == ["ci.yml", "e2e-parts.yml"], users)
+sys.exit(1 if fails else 0)
+PY
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

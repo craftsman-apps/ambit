@@ -101,6 +101,12 @@ want "a second try with another input" 1 "has an if: or continue-on-error:"
 ci "$ORAS" "        with: { version: 1.4.0 }"
 sed -i.bak 's/^    runs-on: ubuntu-latest$/    runs-on: ubuntu-latest\n    if: false/' "$tmp/ci.yml"
 want "a job with if:" 1 "job changes-test has an if:"
+# the one allowed job condition: the small manual run (e2e-parts.yml) skips the whole job; every other run has no e2e_only
+jobif() { ci "$ORAS" "        with: { version: 1.4.0 }"; sed -i.bak "s/^    runs-on: ubuntu-latest\$/    if: $1\n    runs-on: ubuntu-latest/" "$tmp/ci.yml"; }
+jobif '${{ !inputs.e2e_only }}'
+want "a job that only the small manual run skips" 0 "1 pinned"
+jobif '${{ !inputs.e2e_only \&\& false }}'
+want "a job with more than the small-run condition" 1 "job changes-test has an if:"
 # usage and read errors
 ci "$ORAS" "        with: { version: 1.4.0 }"
 rc=0; $chk "$tmp/ci.yml" no-such-job "$tmp/rel.yml" >/dev/null 2>&1 || rc=$?

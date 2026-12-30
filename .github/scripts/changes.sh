@@ -78,6 +78,8 @@ while IFS= read -r f; do
   esac
 done
 [ "$n" -gt 0 ] || add $ALL
+# The small manual run (e2e-parts.yml): only the image and the e2e parts. ci.yml itself skips the jobs that do not read these lines.
+[ -z "${E2E_ONLY:-}" ] || on=" build e2e "
 
 for j in $ALL; do
   case "$on" in *" $j "*) echo "$j=true" ;; *) echo "$j=false" ;; esac

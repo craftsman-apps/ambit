@@ -119,6 +119,11 @@ check("a manual run keeps its group, ci-<ref>", group(dispatch) == "ci-refs/head
 call = nest({"github.event_name": "push", "github.ref": "refs/tags/v1.0.0", "inputs.ref": "0123abcd"})
 check("a call from another workflow keeps its group, the commit it tests", group(call) == "ci-0123abcd", group(call))
 check("a call does not read github.ref when it has inputs.ref", "github.ref" not in reads and "inputs.ref" in reads, reads)
+# the small run (e2e-parts.yml): its own group per branch, so it cancels only an older small run of that branch
+small = group(nest({"github.event_name": "workflow_dispatch", "github.ref": "refs/heads/pueding/x", "inputs.ref": "0123abcd", "inputs.e2e_only": "e"}))
+check("a small run has the group of its branch", small == "ci-parts-refs/heads/pueding/x", small)
+check("a small run does not cancel a manual run or a pull request run", not same(small, group(dispatch)) and not same(small, group(pr)), small)
+check("a small run does not cancel the release test of the same commit", not same(small, group(call)), (small, group(call)))
 # short-circuit: only what the chosen branch needs is read
 group(pr)
 check("a pull request does not read any merge_group property", not any("merge_group" in r for r in reads), reads)

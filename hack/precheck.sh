@@ -444,7 +444,7 @@ else
   if [ -n "$parts" ]; then
     echo "e2e parts this change touches: $parts"
     echo "  push the branch, then run them on GitHub:"
-    echo "  gh workflow run ci.yml --ref $branch -f parts=\"$parts\""
+    echo "  gh workflow run e2e-parts.yml --ref $branch -f parts=\"$parts\""
   fi
   if [ -n "$unmapped" ]; then
     echo "e2e: these files can affect any part (no step script names them):${unmapped}"

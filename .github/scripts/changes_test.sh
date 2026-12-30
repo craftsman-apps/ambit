@@ -75,6 +75,12 @@ check "LICENSE" "snapshot" LICENSE
 check "empty list" "$ALL"
 check "blank lines only" "$ALL" "" ""
 
+# The small manual run (e2e-parts.yml sets E2E_ONLY): the image and e2e, whatever files changed.
+E2E_ONLY=e check "small run, no file list" "build e2e" ""
+E2E_ONLY=e check "small run, Go and chart files" "build e2e" go.mod charts/ambit/values.yaml
+E2E_ONLY=e check "small run, documentation only" "build e2e" docs/upgrading.md
+E2E_ONLY="" check "an empty E2E_ONLY changes nothing" "$ALL" go.mod
+
 # The consumers of the image (quickstart, e2e, cli-local and cli-partial) need the `image` job, which runs when
 # `build` is true: no file may switch one of them on without `build`.
 for f in test/lib.sh test/step5.sh test/cli-local.sh test/quickstart.sh test/llm/objects.yaml web/src/App.tsx charts/ambit/values.yaml \

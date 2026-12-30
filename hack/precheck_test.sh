@@ -146,7 +146,7 @@ FILES=$(printf '%s\n' internal/guard/guard.go web/src/App.tsx)
 out=$(run); rc=$?
 [ "$rc" = 0 ] && ok "a run where every check passes exits 0" || bad "pass run exit code $rc"
 case $out in *"PASS    0.0 min  go-vet"*"PASS    0.0 min  go-test"*) ok "the summary has PASS, the minutes and the name of each check" ;; *) bad "summary lines: $out" ;; esac
-case $out in *'gh workflow run ci.yml --ref feature -f parts="a ui"'*) ok "the summary has the exact command for the e2e parts" ;; *) bad "e2e command: $out" ;; esac
+case $out in *'gh workflow run e2e-parts.yml --ref feature -f parts="a ui"'*) ok "the summary has the exact command for the e2e parts" ;; *) bad "e2e command: $out" ;; esac
 case $out in *"total 0.0 min, none failed"*) ok "the summary has the total" ;; *) bad "total: $out" ;; esac
 runs=$(wc -l <"$RUNLOG" | tr -d ' ')
 [ "$runs" = 4 ] && ok "only the checks of the plan run (4 for this change)" || bad "ran $runs checks: $(cat "$RUNLOG")"

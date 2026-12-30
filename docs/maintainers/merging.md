@@ -59,7 +59,8 @@ Always pass `-k` to `lockf` (`lockf -k ...`): without it, `lockf` removes the lo
 | Draft pull request | The quick checks: `changes`, `build`, `image`, `cli-unit` on three systems, the `cli-*` jobs the path filter asks for. No quickstart, no e2e. | about 10 minutes: the slowest job is `cli-snapshot` (9 minutes), then `build` (5) and `image` (4) |
 | Pull request that is ready | The same, plus `quickstart` when the path filter asks for it. **No e2e** once the queue is on. | about 10 minutes, the same jobs plus `quickstart` (2 minutes) |
 | Merge queue (event `merge_group`) | Everything the path filter asks for: the quick checks, `quickstart`, and the full e2e (`e2e (a)` to `e2e (capture)`, every part of the matrix in `.github/scripts/e2e-parts.sh`). | about 31 minutes for the full run (31 jobs) when no other queue run is active: median of the full runs since 2026-12-19 |
-| A manual run (event `workflow_dispatch`) | Everything, for any branch, whatever files changed; with `-f parts=...` only the e2e parts you name. | about 31 minutes, as in the queue |
+| A manual run of `ci.yml` (event `workflow_dispatch`) | Every job, for any branch, whatever files changed; with `-f parts=...` it limits the e2e matrix only. | about 31 minutes, as in the queue |
+| A manual run of `e2e-parts.yml` | `changes`, `image` and the e2e parts you name, nothing else ([Run the e2e before the queue](#run-the-e2e-before-the-queue)). | about 3 minutes for `image`, then the longest part you name (17 to 32 minutes) |
 
 The rule that keeps `main` safe: the one required check is `merge-gate`. On a queue branch it fails when e2e was skipped
 although the path filter says the change needs it. On a pull request it accepts "e2e not run here" only when the
@@ -120,7 +121,7 @@ to `stepoauth3.sh` set `OAUTH_PART` and run it. Every part runs check 0 (the ins
 (`make test`, the default of `STEPS`) the script runs every check, in the old order. No check was removed or shortened. Check 15 alone
 is 12 minutes, because it waits twice for 5 minutes (the Gateway fetches the signing keys every 5 minutes); this is why g2
 is the longest of the three. To move a check to another part, change `SECTIONS` in `test/stepoauth.sh`, and run the part (see
-[Run the e2e before the queue](#run-the-e2e-before-the-queue)): `gh workflow run ci.yml --ref <branch> -f parts="g1 g2 g3"`.
+[Run the e2e before the queue](#run-the-e2e-before-the-queue)): `gh workflow run e2e-parts.yml --ref <branch> -f parts="g1 g2 g3"`.
 
 **Where the setup time goes**, per part (median of the 8 runs): about 2.5 minutes of the 11 to 17. The kind cluster 54 s (the node
 image pull is 6 s of it; the control plane takes 17 s to become ready), loading the images and `helm install` 70 s
@@ -137,15 +138,22 @@ When you need e2e evidence early (the gateway, the charts, the controller), run 
 The parts and their steps are listed in `.github/scripts/e2e-parts.sh`:
 
 ```
-gh workflow run ci.yml --ref <your branch> -f parts=f
-gh workflow run ci.yml --ref <your branch> -f parts="a e"
+gh workflow run e2e-parts.yml --ref <your branch> -f parts=f
+gh workflow run e2e-parts.yml --ref <your branch> -f parts="a e"
 ```
 
-`parts` is `all` (the default) or a space-separated list of part names. An unknown name stops the run at once. It
-limits only a manual run: a pull request and the merge queue always run every part. The Playwright specs run as two shards
-in two parts: `ui` (shard 1/2) and `a` (shard 2/2, after the steps of part a); to run all of them by hand, name both:
-`-f parts="a ui"`. The other jobs (build, image,
-cli-*) run as usual. A manual run is not the required check for merging; it is for you to learn early.
+This starts `changes`, `image` and the named parts, and nothing else: the pull request's own CI already runs the other
+jobs. `parts` is a space-separated list of part names (or `all`). An unknown name or an empty list stops the run at once.
+The Playwright specs run as two shards in two parts: `ui` (shard 1/2) and `a` (shard 2/2, after the steps of part a); to
+run all of them by hand, name both: `-f parts="a ui"`. A new run on the same branch cancels the older one.
+
+Its checks are named `parts / <job>` (for example `parts / e2e (f)`), so none of them is a required check, and it has no
+`merge-gate`. `hack/wait-pr.sh` and `hack/queue-pr.sh` leave this run out: they do not wait for it, and a failed part
+does not stop them. **Look at its result yourself before you queue**: `gh run list --workflow e2e-parts.yml --branch <your branch>`.
+
+`gh workflow run ci.yml --ref <your branch>` still runs every job (with `-f parts=...` it limits the e2e matrix only).
+Use it when you need the other jobs too, for example when there is no pull request. No manual run is the required check
+for merging; it is for you to learn early. A pull request and the merge queue always run every part.
 
 ## Wait with one script
 
@@ -260,7 +268,7 @@ FAIL    2.9 min  go-test
 total 4.4 min, 1 FAILED
 e2e parts this change touches: g1 g2 g3
   push the branch, then run them on GitHub:
-  gh workflow run ci.yml --ref <branch> -f parts="g1 g2 g3"
+  gh workflow run e2e-parts.yml --ref <branch> -f parts="g1 g2 g3"
 ```
 
 It runs every check even after one failed, and exits with 1 when a check failed (a SKIP is not a pass). The last 40 lines of a

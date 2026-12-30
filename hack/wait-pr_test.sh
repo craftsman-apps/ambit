@@ -48,6 +48,7 @@ run='{"name":"e2e (f)","workflowName":"ci","status":"COMPLETED","conclusion":"%s
 # job NAME STATUS CONCLUSION [RUN]: one check of the ci workflow
 job() { printf '{"name":"%s","workflowName":"ci","status":"%s","conclusion":"%s","detailsUrl":"https://github.com/o/r/actions/runs/%s/job/1"}' "$1" "$2" "$3" "${4:-1}"; }
 pr() { local IFS=,; echo "{\"state\":\"OPEN\",\"mergedAt\":null,$q,\"statusCheckRollup\":[$*]}"; }
+small() { printf '{"name":"%s","workflowName":"e2e-parts","status":"%s","conclusion":"%s","detailsUrl":"https://github.com/o/r/actions/runs/9/job/1"}' "$1" "$2" "$3"; }
 gate=$(job merge-gate COMPLETED SUCCESS)
 codeql='{"name":"analyze (go)","workflowName":"CodeQL","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://github.com/o/r/actions/runs/3/job/1"}'
 first=$(job 'cli-unit macos, first try' COMPLETED CANCELLED)
@@ -94,6 +95,16 @@ case $CASE in
       {\"name\":\"build\",\"workflowName\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"CANCELLED\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/50441120326/job/1\"},
       {\"name\":\"build\",\"workflowName\":\"ci\",\"status\":\"IN_PROGRESS\",\"conclusion\":\"\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/50441127600/job/2\"}]}" ;;
   green) pr "$(printf "$run" SUCCESS)" "$gate" ;;
+  # The small manual run (workflow e2e-parts, run 9, newer than the ci run) is not the pull request's CI.
+  small_red) pr "$gate" "$(small 'parts / changes' COMPLETED SUCCESS)" "$(small 'parts / e2e (e)' COMPLETED FAILURE)" "$(small 'parts / merge-gate' COMPLETED SKIPPED)" ;;
+  small_cancelled) pr "$gate" "$(small 'parts / e2e (e)' COMPLETED CANCELLED)" ;;
+  small_running) pr "$gate" "$(small 'parts / e2e (e)' IN_PROGRESS '')" ;;
+  small_only) pr "$codeql" "$(small 'parts / e2e (e)' COMPLETED SUCCESS)" ;;
+  full_running) pr "$(job merge-gate IN_PROGRESS '')" "$(small 'parts / e2e (e)' COMPLETED SUCCESS)" ;;
+  full_red) pr "$(job build COMPLETED FAILURE)" "$(job merge-gate COMPLETED FAILURE)" "$(small 'parts / e2e (e)' COMPLETED SUCCESS)" ;;
+  small_red_queued)
+    if [ "$n" -ge 3 ]; then echo '{"state":"MERGED","mergedAt":"2026-12-30T00:00:00Z","statusCheckRollup":[]}'
+    else echo "{\"state\":\"OPEN\",\"mergedAt\":null,\"autoMergeRequest\":{},\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"statusCheckRollup\":[$(small 'parts / e2e (e)' COMPLETED FAILURE)]}"; fi ;;
   error) echo "boom" >&2; exit 1 ;;
 esac
 GH
@@ -154,4 +165,12 @@ check 5 "CHECK FAILED #7" try2_failed --checks --timeout 5s
 check 5 "CHECK FAILED #7" try2_cancelled --checks --timeout 5s
 check 5 "CHECK FAILED #7: cli-unit macos, first try" try1_failed --checks --timeout 5s
 check 5 "CHECK FAILED #7: build" other_cancelled --checks --timeout 5s
+# A small run (e2e-parts.yml) never counts: not for green, not as a failure, and it does not hide the full run
+check 0 "CHECKS GREEN #7 (1 checks)" small_red --checks --timeout 5s
+check 0 "CHECKS GREEN #7" small_cancelled --checks --timeout 5s
+check 0 "CHECKS GREEN #7" small_running --checks --timeout 5s
+check 0 "MERGED #7" small_red_queued --timeout 30s
+check 6 "merge-gate is missing" small_only --checks --timeout 2s
+check 6 "TIMEOUT #7" full_running --checks --timeout 2s
+check 5 "CHECK FAILED #7: build (ci)" full_red --checks --timeout 5s
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }

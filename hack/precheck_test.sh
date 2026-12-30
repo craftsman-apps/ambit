@@ -163,6 +163,10 @@ runs=$(wc -l <"$RUNLOG" | tr -d ' ')
 [ "$runs" = 3 ] && ok "a failed check does not stop the other checks" || bad "ran $runs checks"
 rm -rf "$T/internal/FAILME"
 
+FILES=internal/guard/guard.go
+out=$(run)
+case $out in *'run all of them:'*'gh workflow run e2e-parts.yml --ref feature -f parts=all'*) ok "a file no step script names: all parts, with the small run" ;; *) bad "unmapped command: $out" ;; esac
+
 FILES=docs/guide.md
 out=$(run); rc=$?
 [ "$rc" = 0 ] && ok "docs only: exit 0" || bad "docs run exit $rc"

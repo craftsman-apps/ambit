@@ -146,8 +146,9 @@ check("e2e-parts.yml calls ci.yml", "uses: ./.github/workflows/ci.yml" in caller
 only = re.search(r'(?m)^      e2e_only: "(.*)"$', caller)
 value = lambda v: evaluate(only.group(1), {"inputs.parts": v}) if only else None
 check("e2e-parts.yml passes the parts, and a blank for an empty value (never the empty value of a full run)", value("a e") == "a e" and value("") == " " and value(None) == " ", (value("a e"), value("")))
-users = sorted(os.path.basename(f) for f in glob.glob("../workflows/*.yml") if re.search(r"(?m)^\s+e2e_only:", open(f).read()))
-check("no other workflow passes e2e_only (ci.yml declares it)", users == ["ci.yml", "e2e-parts.yml"], users)
+users = {os.path.basename(f): n for f in glob.glob("../workflows/*.y*ml") for n in [len(re.findall(r"\be2e_only:", open(f).read()))] if n}
+check("only e2e-parts.yml passes e2e_only, and ci.yml declares it once", users == {"ci.yml": 1, "e2e-parts.yml": 1}, users)
+check("e2e_only is an input of a call only, empty by default", re.search(r'(?m)^      e2e_only:\n        description: .*\n        required: false\n        default: ""\n', ci.split("\n  workflow_call:\n", 1)[1]) is not None)
 sys.exit(1 if fails else 0)
 PY
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }

@@ -18,7 +18,8 @@ jobs:
     # What the jobs of ci.yml ask for, also the ones that are skipped here.
     permissions: { contents: read, actions: read }
     uses: ./.github/workflows/ci.yml
-    secrets: inherit  # e2e reads OPENROUTER_API_KEY, as in every other run
+    # No secrets, as in release-proof.yml. If e2e needs OPENROUTER_API_KEY again, declare it under workflow_call in ci.yml and
+    # pass only that one by name.
     with:
       ref: ${{ github.sha }}
       # ci.yml reads an empty value as the full CI: an empty list becomes a blank, which its job `changes` refuses.

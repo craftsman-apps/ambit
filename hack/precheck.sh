@@ -449,7 +449,7 @@ else
   if [ -n "$unmapped" ]; then
     echo "e2e: these files can affect any part (no step script names them):${unmapped}"
     echo "  choose the parts of the steps that use them (parts: $all_parts), or run all of them:"
-    echo "  gh workflow run ci.yml --ref $branch -f parts=all"
+    echo "  gh workflow run e2e-parts.yml --ref $branch -f parts=all"
   fi
 fi
 [ "$failed" -eq 0 ]

@@ -29,4 +29,5 @@ description: Set limits for each team and person in requests per day or minute a
 
 - [How to set per-team LLM spending limits](../guides/spending-limits.md): the steps, with commands you can run on a laptop.
 - [Budgets](../budgets.md): how requests and dollars are counted.
+- [Cut AI agent token spend by limiting tools](cut-agent-token-spend.md): why a shorter tool list can use fewer input tokens.
 - [Usage](../usage.md) and [Savings](../savings.md)

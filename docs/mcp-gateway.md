@@ -118,6 +118,8 @@ Ambit restarts a `stdio` server or its proxy by itself in the cases that the ref
 
 **Which MCP gateways are open source?** Several, and they differ in what they include. Our [comparison](/compare) shows LiteLLM, agentgateway, ToolHive, Obot and Ambit side by side, with sources and the date we read them.
 
+**Does an MCP gateway lower token spend?** It can. When a gateway shows an agent fewer tools, a client that sends every tool definition to the model sends less. The saving depends on the client, the number of tools and the price of cached tokens; see [Cut AI agent token spend by limiting tools](use-cases/cut-agent-token-spend.md).
+
 ## Next steps
 
 - [Quick start](quick-start.md): run Ambit on your laptop with one command.

@@ -15,7 +15,7 @@ Some hosted AI platforms cannot send a fixed API key. They ask the person to sig
 token. This page is about the part of Ambit that makes that possible: **Ory Hydra**, which issues the tokens, and the
 PostgreSQL database it needs. You run the database.
 
-> **What 0.6.0 contains:** Hydra and its database; **`ambit-auth`**, the sign-in host; the **check of tokens at the public MCP
+> **What it contains:** Hydra and its database; **`ambit-auth`**, the sign-in host; the **check of tokens at the public MCP
 > route**, so that a token opens exactly the tools its person ticked; stopping a connection; the emergency rotation of the
 > signing keys (no scheduled rotation); the database operations (backup, clean-up, alerts); and the guide
 > [Connect an OAuth MCP client](guides/oauth-mcp-client.md).

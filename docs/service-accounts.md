@@ -226,9 +226,9 @@ When service accounts are switched off, or with Ambit before 0.5.0, a job has tw
 To move a job from a person's key: create the account and a key, put the key in the CI secret store, write the
 AccessRule, then revoke the person's key.
 
-## Out of scope in 0.5.0
+## Out of scope
 
 Workload identity federation (GitHub Actions or GitLab OIDC tokens mapped to a service account), limits by source
 address, manager groups and self-service creation, a `ServiceIdentity` CRD, several groups per account, editing an
 account, per-person app connections (an MCP server with a `connection` answers "connect your account"), automatic
-revoke of unused keys, alerts by email or chat, and budgets for MCP calls.
+revoke of unused keys, alerts by email or chat about accounts or their keys, and budgets for MCP calls.

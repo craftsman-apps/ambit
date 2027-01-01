@@ -56,6 +56,8 @@ export function faqGroups(p: ProvenLatency): Group[] {
   {id: 'security', title: 'Security and control', items: [
     {id: 'control-tools', q: 'How do I control which MCP tools my AI agents can use?', a: [
       'In its default enforcing mode, Ambit denies models and tools: nothing is reachable until an access rule allows it, and a new agent has an empty scope, which means no tool. An admin chooses which tools of each MCP server a group may call. See [How to control which MCP tools an AI agent can use](/docs/guides/mcp-apps).']},
+    {id: 'tool-tokens', q: 'Can Ambit lower the tokens my agents use?', a: [
+      'It can: in the default enforcing mode, each person or agent (experimental) sees only the tools that a rule allows, and a client that sends every tool definition to the model then sends fewer input tokens. How much you save depends on your servers, your client and your model\'s price for cached tokens, and we have not measured it for Ambit\'s access rules; see [Cut AI agent token spend by limiting tools](/docs/use-cases/cut-agent-token-spend).']},
     {id: 'stop-agent', q: 'How do I stop an AI agent immediately?', a: [
       'The owner or an admin chooses Stop agent. Ambit starts to delete the agent\'s keys at once and shows Stopped only after every gateway has confirmed the stop, and a call already on its way can still be accepted until then. This is experimental: on a test cluster the first call was refused after 0.92 seconds (median) and the stop was confirmed after 8.3 seconds, yours will differ, and the documentation shows the slower cases.',
       'See [Agents: how to stop an AI agent and prove it stopped](/docs/agents#stopping-an-agent).']},

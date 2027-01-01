@@ -150,6 +150,7 @@ A `Server` with a `connection` can also be an `image` that talks HTTP (`transpor
 ## Related
 
 - [Ask for an MCP app and approve it](request-an-app.md): how a person asks for an MCP app and how an approver decides.
+- [Cut AI agent token spend by limiting tools](../use-cases/cut-agent-token-spend.md): why a shorter tool list can use fewer input tokens.
 - [App presets](../presets.md): the screens, limits and the tool reader.
 - [Offboarding](../offboarding.md): which vendors truly revoke a person's access.
 - [Concepts](../concepts.md): how Ambit checks an MCP request.

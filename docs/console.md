@@ -58,7 +58,7 @@ While there is no model, no access rule, no first call, or you still sign in as 
 
 ### If you are not an admin
 
-You see your own areas: the models and MCP servers your access rules give you, your connections, keys and agents, what you can use, and your own budget in the **Your budget** card under **What you can use** ([Your own budget](budgets.md#your-own-budget)). There is no Health card, no Budgets card, no Refusals card and no chart. An approver also sees the server requests that wait. In 0.7.0 the chart of your own calls is not there yet. See [What each person sees](#what-each-person-sees).
+You see your own areas: the models and MCP servers your access rules give you, your connections, keys and agents, what you can use, and your own budget in the **Your budget** card under **What you can use** ([Your own budget](budgets.md#your-own-budget)). There is no Health card, no Budgets card, no Refusals card and no chart. An approver also sees the server requests that wait. The chart of your own calls is not there yet. See [What each person sees](#what-each-person-sees).
 
 ![The Overview for a person who is not an admin: the Models, MCP servers and Agents and keys cards, What you can use, and Your budget with a group limit state, estimated dollars and request meters.](assets/console/overview-your-budget-light.png)
 
